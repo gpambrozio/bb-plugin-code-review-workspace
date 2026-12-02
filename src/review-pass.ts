@@ -266,7 +266,8 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
     });
     const projectId = seed.review.projectId;
     if (!projectId) throw new Error("This review has no project to run the merge thread in.");
-    const selected = preferences.assistantAgent;
+    // The review agent picked for this review, else Settings'.
+    const selected = seed.review.reviewAgent ?? preferences.assistantAgent;
     const execution = selected ? { providerId: selected.providerId, model: selected.model, reasoningLevel: selected.reasoningLevel, ...(selected.serviceTier ? { serviceTier: selected.serviceTier } : {}) } : null;
     const defaults = execution ?? await bb.sdk.projects.defaultExecutionOptions({ projectId });
     const providers = await bb.sdk.providers.list(selected?.hostId ? { hostId: selected.hostId } : undefined).catch(() => []);

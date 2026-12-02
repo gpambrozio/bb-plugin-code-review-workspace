@@ -4,6 +4,7 @@ import { toolFailed } from "./fake-host.test-support";
 import { register } from "./review-pass";
 import { updateFeature } from "./feature-review";
 import { testStore } from "./test-store.test-support";
+import { defaultPreferences } from "./preferences";
 
 const key = "br-review-pass";
 const owner = "goal-orchestrator";
@@ -94,6 +95,16 @@ test("a pass merges in a fresh hidden thread, records findings with ids, and tel
   s.folder.files[0]!.body = "@@ -1 +1 @@\n-a\n+fixed\n";
   await s.store.setLifecycle(key, { feature: { ...(await s.store.getReview(key))!.feature!, guideOlderThanDiff: null } });
   expect(await s.read(first.passId)).toMatchObject({ state: "stale" });
+});
+
+test("a pass's merge thread runs on the review agent picked for the review, not Settings'", async () => {
+  const s = await setup();
+  // Settings' provider isn't on the machine: only the review's own pick can run.
+  await s.store.savePreferences({ ...defaultPreferences, assistantAgent: { providerId: "claude-code", model: "opus", reasoningLevel: "high", permissionMode: "full" } }, (await s.store.getPreferences()).revision);
+  await s.store.setLifecycle(key, { reviewAgent: { providerId: "codex", model: "gpt-6", reasoningLevel: "low", serviceTier: "fast" } });
+  await s.update();
+  await s.merging();
+  expect(s.spawn.mock.calls[0]![0]).toMatchObject({ providerId: "codex", model: "gpt-6", reasoningLevel: "low", serviceTier: "fast", permissionMode: "auto", visibility: "hidden" });
 });
 
 test("the next pass on a new diff gets a new thread seeded with history, and an empty complete pass is clean", async () => {

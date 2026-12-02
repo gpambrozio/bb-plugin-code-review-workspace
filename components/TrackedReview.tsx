@@ -22,7 +22,8 @@ import type { AgentChoice } from "../src/agent";
 
 /**
  * A PR found on GitHub with no guide yet: the page bar with its menu, where the PR stands, and Build the guide, with the
- * guide writer to build it on, for this build alone.
+ * guide writer to build it on, for this build alone, and the review agent that reviews it once the guide is built, kept
+ * with the review.
  */
 export const TrackedReview = memo(function TrackedReview({ review, onBack }: { review: ReviewItem; onBack: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
@@ -31,6 +32,8 @@ export const TrackedReview = memo(function TrackedReview({ review, onBack }: { r
   const [starting, setStarting] = useState(false);
   /** The guide writer picked for this build; null builds on Settings' as before. */
   const [writer, setWriter] = useState<AgentChoice | null>(null);
+  /** The review agent picked for this review; null keeps the review's, else Settings'. */
+  const [reviewer, setReviewer] = useState<AgentChoice | null>(null);
   const unattendedAgents = useKnob("unattendedAgents");
   const localDiffChanges = useKnob("localDiffChanges");
   const kind = kindLook(review);
@@ -41,7 +44,7 @@ export const TrackedReview = memo(function TrackedReview({ review, onBack }: { r
   async function build() {
     setStarting(true);
     try {
-      const result = await rpc.call("startTrackedReview", { targetKey: review.targetKey, ...(writer ? { agent: writer } : {}) });
+      const result = await rpc.call("startTrackedReview", { targetKey: review.targetKey, ...(writer ? { agent: writer } : {}), ...(reviewer ? { reviewAgent: reviewer } : {}) });
       // On success the review's realtime update shows the guide being built.
       if (!result.ok) toast.error(result.error ?? "Couldn’t build the guide.");
     } catch (error) {
@@ -76,7 +79,10 @@ export const TrackedReview = memo(function TrackedReview({ review, onBack }: { r
             <h2 className="text-base font-semibold text-foreground">No guide yet</h2>
             <p className="text-sm text-muted-foreground">Building one takes a few minutes. Nothing reaches GitHub until you submit, send a reply, or resolve a thread.</p>
           </div>
-          <AgentPicker role="guide" targetKey={review.targetKey} disabled={starting} onChange={setWriter} className="justify-center" />
+          <div className="flex flex-col items-center">
+            <AgentPicker role="guide" targetKey={review.targetKey} disabled={starting} onChange={setWriter} className="justify-center" />
+            <AgentPicker role="review" targetKey={review.targetKey} current={review.reviewAgent} disabled={starting} onChange={setReviewer} className="justify-center" />
+          </div>
           <div className="flex flex-wrap justify-center gap-2">
             <Button disabled={starting} className={TOUCH_CONTROL} onClick={() => void build()}>
               <Icon name={starting ? "Loading" : "Sparkles"} className={starting ? "animate-spin motion-reduce:animate-none" : undefined} aria-hidden />

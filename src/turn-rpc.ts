@@ -53,11 +53,11 @@ export function register(deps: ServeDeps) {
         await notifications.dismiss(targetKey);
         return { ok: true };
       },
-      async startTrackedReview({ targetKey, agent }: { targetKey: string; agent?: AgentChoice }) {
+      async startTrackedReview({ targetKey, agent, reviewAgent }: { targetKey: string; agent?: AgentChoice; reviewAgent?: AgentChoice }) {
         const review = await store.getReview(targetKey);
         if (!review) return { ok: false, error: "This review no longer exists." };
         if (review.status === "generating") return { ok: true };
-        const result = await rerunReview(deps, targetKey, agent ? { agent } : {});
+        const result = await rerunReview(deps, targetKey, { ...agent ? { agent } : {}, ...reviewAgent ? { reviewAgent } : {} });
         changed(targetKey);
         return result;
       },

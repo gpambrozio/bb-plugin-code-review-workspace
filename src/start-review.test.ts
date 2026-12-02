@@ -436,3 +436,100 @@ describe("a guide writer picked as a review's guide is built", () => {
     expect(await harness.behavior.callRpc("getAgentDefaults", null)).toMatchObject({ defaults: { providerId: "codex", model: "gpt-6" } });
   });
 });
+
+describe("a review agent picked as a review's guide is built", () => {
+  const machines = [
+    { id: "host_server", name: "bb-server-0", status: "connected", type: "persistent", lifecycle: { phase: "active" } },
+    { id: "host_maxbook", name: "MaxBook", status: "connected", type: "persistent", lifecycle: { phase: "active" } },
+    { id: "host_old", name: "FloMac Original", status: "disconnected", type: "persistent", lifecycle: { phase: "active" } },
+  ];
+  const settingsWriter = { providerId: "claude-code", model: "opus", reasoningLevel: "high", permissionMode: "accept-edits" } as const;
+  const settingsAgent = { providerId: "claude-code", model: "sonnet", reasoningLevel: "medium", permissionMode: "full" } as const;
+  const picked = { hostId: "host_maxbook", providerId: "codex", model: "gpt-6", reasoningLevel: "low", serviceTier: "fast" };
+
+  /**
+   * The plugin, on a host whose guide writer submits its guide once it's waited on, so the review agent starts after it,
+   * with a tracked PR in project p1 and both agents set in Settings.
+   */
+  async function host() {
+    let store: AsyncStore;
+    const { bb, harness } = createFakePluginHost({ pluginId: "code-review-workspace", sdk: {
+      threads: {
+        spawn: async ({ title }: { title: string }) => ({ id: title.startsWith("Generate guide") ? "writer" : "agent" }),
+        wait: async ({ threadId }: { threadId: string }) => { if (threadId === "writer") await store.saveGuide(key, { title: "G", intent: "I", sections: [], unplacedFiles: [] }); },
+        archive: async () => {}, stop: async () => {}, get: async () => ({ archivedAt: null, deletedAt: null, status: "idle" }),
+      },
+      projects: { list: async () => [{ id: "p1", kind: "standard" }, { id: "proj_personal", kind: "personal" }] },
+      hosts: { get: async ({ hostId }: { hostId: string }) => machines.find((m) => m.id === hostId) ?? Promise.reject(Object.assign(new Error("HTTP 404"), { status: 404 })) },
+    } as any });
+    store = await startPlugin(bb);
+    await store.savePreferences({ ...defaultPreferences, guideAgent: settingsWriter, assistantAgent: settingsAgent }, (await store.getPreferences()).revision);
+    await store.saveReview({ targetKey: key, kind: "pr", number: 7, repo: "acme/web", status: "tracked", createdAt: 1, projectId: "p1" });
+    const spawned = async () => {
+      await vi.waitFor(() => expect(harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(2));
+      return harness.inspection.sdk.callsTo("threads.spawn").map(([args]) => args as any);
+    };
+    return { bb, harness, store, spawned };
+  }
+
+  test("with no pick, Build the guide's review agent is Settings', as before", async () => {
+    const { harness, store, spawned } = await host();
+    expect(await harness.behavior.callRpc("startTrackedReview", { targetKey: key })).toEqual({ ok: true });
+    const [writer, agent] = await spawned();
+    expect(writer).toMatchObject({ title: expect.stringMatching(/^Generate guide: /), providerId: "claude-code", model: "opus", permissionMode: "accept-edits" });
+    expect(agent).toMatchObject({ title: expect.stringMatching(/^Review agent: /), projectId: "p1", environment: { type: "project-default" }, providerId: "claude-code", model: "sonnet", reasoningLevel: "medium", permissionMode: "full" });
+    expect((await store.getReview(key))?.reviewAgent).toBeUndefined();
+  });
+
+  test("a pick is kept with the review and starts its review agent on its provider, model, effort, tier and machine; the guide writer and Settings stay as they were", async () => {
+    const { bb, harness, store, spawned } = await host();
+    const before = await store.getPreferences();
+    expect(await harness.behavior.callRpc("startTrackedReview", { targetKey: key, reviewAgent: picked })).toEqual({ ok: true });
+    expect((await store.getReview(key))?.reviewAgent).toEqual(picked);
+    const [writer, agent] = await spawned();
+    // The guide writer is Settings', untouched by the review agent's pick.
+    expect(writer).toMatchObject({ title: expect.stringMatching(/^Generate guide: /), projectId: "p1", environment: { type: "project-default" }, providerId: "claude-code", model: "opus", permissionMode: "accept-edits" });
+    expect(agent).toMatchObject({
+      title: expect.stringMatching(/^Review agent: /),
+      projectId: "proj_personal", environment: { type: "host", hostId: "host_maxbook", workspace: { type: "personal" } },
+      providerId: "codex", model: "gpt-6", reasoningLevel: "low", serviceTier: "fast",
+      executionInputSources: { providerId: "explicit", model: "explicit", reasoningLevel: "explicit", serviceTier: "explicit" },
+    });
+    // Settings' permission mode is for its own provider.
+    expect(agent).not.toHaveProperty("permissionMode");
+    expect(await store.getPreferences()).toEqual(before);
+    // Its next conversation starts on the pick too.
+    await newConversation(bb, store, key);
+    expect((await getConversation(bb, store, key)).defaults).toEqual(picked);
+  });
+
+  test("a guide writer and a review agent picked together each start on their own", async () => {
+    const { harness, spawned } = await host();
+    const writerPick = { providerId: "claude-code", model: "haiku", reasoningLevel: "low" };
+    expect(await harness.behavior.callRpc("startTrackedReview", { targetKey: key, agent: writerPick, reviewAgent: picked })).toEqual({ ok: true });
+    const [writer, agent] = await spawned();
+    expect(writer).toMatchObject({ title: expect.stringMatching(/^Generate guide: /), projectId: "p1", environment: { type: "project-default" }, providerId: "claude-code", model: "haiku", reasoningLevel: "low" });
+    expect(agent).toMatchObject({ title: expect.stringMatching(/^Review agent: /), environment: { type: "host", hostId: "host_maxbook" }, providerId: "codex", model: "gpt-6" });
+  });
+
+  test("a pick on an offline machine stops the build before the PR is read, keeping nothing", async () => {
+    const { harness, store } = await host();
+    vi.mocked(gh.runGh).mockClear();
+    expect(await harness.behavior.callRpc("startTrackedReview", { targetKey: key, reviewAgent: { ...picked, hostId: "host_old" } }))
+      .toEqual({ ok: false, error: "FloMac Original is offline. Wake it, or choose another machine for the review agent here." });
+    expect(gh.runGh).not.toHaveBeenCalled();
+    expect(harness.inspection.sdk.callsTo("threads.spawn")).toEqual([]);
+    expect(await store.getReview(key)).toMatchObject({ status: "tracked" });
+    expect((await store.getReview(key))?.reviewAgent).toBeUndefined();
+  });
+
+  test("Try again on a failed guide keeps the pick, and a pick with a permission mode is refused", async () => {
+    const { harness, store, spawned } = await host();
+    await store.saveReview({ targetKey: key, kind: "pr", number: 7, repo: "acme/web", status: "error", createdAt: 1, projectId: "p1" });
+    expect(await harness.behavior.callRpc("rereview", { targetKey: key, reviewAgent: picked })).toEqual({ ok: true });
+    expect((await store.getReview(key))?.reviewAgent).toEqual(picked);
+    const [, agent] = await spawned();
+    expect(agent).toMatchObject({ environment: { type: "host", hostId: "host_maxbook" }, providerId: "codex", model: "gpt-6" });
+    await expect(harness.behavior.callRpc("rereview", { targetKey: key, reviewAgent: { ...picked, permissionMode: "full" } })).rejects.toThrow();
+  });
+});

@@ -26,15 +26,16 @@ const ROLES = {
 
 /**
  * The agent picked as you start a review or build its guide: the review agent (`role` "review") or the guide writer
- * ("guide"). It starts at that agent's setting, else the agent, model, and effort bb remembers for the project it runs in
- * (`targetKey`'s, else the personal project panel-started reviews run in), as it would get with no pick, and follows
- * Settings as they change. A pick goes to this review or build alone, and stays through such a change; Settings stay as
- * they are. `onChange` is told the pick, or null while it's the default, so
- * what starts falls back as one started without a pick does.
+ * ("guide"). It starts at `current`, the review agent already picked for the review, else that agent's setting, else the
+ * agent, model, and effort bb remembers for the project it runs in (`targetKey`'s, else the personal project
+ * panel-started reviews run in), as it would get with no pick, and follows Settings as they change. A pick goes to this
+ * review or build alone, and stays through such a change; Settings stay as they are. `onChange` is told the pick, or
+ * null while it's the default, so what starts falls back as one started without a pick does.
  */
-export function AgentPicker({ role, targetKey, disabled, onChange, className }: {
+export function AgentPicker({ role, targetKey, current, disabled, onChange, className }: {
   role: keyof typeof ROLES;
   targetKey?: string;
+  current?: AgentChoice | null;
   disabled: boolean;
   onChange(agent: AgentChoice | null): void;
   className?: string;
@@ -54,7 +55,7 @@ export function AgentPicker({ role, targetKey, disabled, onChange, className }: 
     rpc.call("listMachines", null).then((result) => { if (live) setMachines(result.machines); }, () => { if (live) setMachines(null); });
     return () => { live = false; };
   }, [rpc, settled]);
-  const custom = loaded ? preferences[setting] : undefined;
+  const custom = current ?? (loaded ? preferences[setting] : undefined);
   const needsDefaults = loaded && !custom && defaults === undefined;
   useEffect(() => {
     if (!needsDefaults) return;
@@ -63,7 +64,7 @@ export function AgentPicker({ role, targetKey, disabled, onChange, className }: 
     return () => { live = false; };
   }, [rpc, needsDefaults, targetKey]);
   /** What it gets with no pick; undefined while it's read, UNSET_AGENT when there's none. */
-  const base = useMemo(() => !loaded ? undefined : custom ? choiceOf(custom) : defaults === undefined ? undefined : defaults ?? UNSET_AGENT, [loaded, custom, defaults]);
+  const base = useMemo(() => custom ? choiceOf(custom) : !loaded || defaults === undefined ? undefined : defaults ?? UNSET_AGENT, [loaded, custom, defaults]);
   // A pick you made stays yours when Settings change; left alone, it follows them.
   const agent = picked ?? base;
   // A pick goes out unless it's the default; while the default is read, as after Settings changed to Project defaults,

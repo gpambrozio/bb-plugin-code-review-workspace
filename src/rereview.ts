@@ -6,7 +6,7 @@ import { machineUnavailable } from "./machines";
 import { gitDiffArgs } from "./gh";
 import { readPrSnapshot } from "./pr-snapshot";
 import { pruneDiffs } from "./feedback-view";
-import { skipRun } from "./agent";
+import { skipRun, type AgentChoice } from "./agent";
 import { mayRunUnattended } from "../lib/trust";
 import { existsSync } from "node:fs";
 import type { AsyncStore } from "./store-queue";
@@ -20,10 +20,16 @@ interface Deps {
 const rerunning = new WeakMap<BbPluginApi, Set<string>>();
 
 /**
- * Re-read the target and regenerate its guide. `notify: false` leaves alerts to the turn that asked for it; `agent`, the
- * guide writer picked for this build in place of Settings'.
+ * A guide build's options, and `reviewAgent`: the review agent picked for the review, kept with it in place of Settings'
+ * (src/store.ts reviewAgent) once its guide starts.
  */
-export async function rerunReview(deps: Deps, targetKey: string, options: GuideOptions = {}): Promise<{ ok: boolean; error?: string }> {
+export interface RerunOptions extends GuideOptions { reviewAgent?: AgentChoice }
+
+/**
+ * Re-read the target and regenerate its guide. `notify: false` leaves alerts to the turn that asked for it; `agent`, the
+ * guide writer picked for this build in place of Settings'; `reviewAgent`, the review agent picked for the review.
+ */
+export async function rerunReview(deps: Deps, targetKey: string, options: RerunOptions = {}): Promise<{ ok: boolean; error?: string }> {
   // A re-review already reading the target starts the guide for both callers.
   const running = rerunning.get(deps.bb) ?? new Set<string>();
   rerunning.set(deps.bb, running);
@@ -36,10 +42,11 @@ export async function rerunReview(deps: Deps, targetKey: string, options: GuideO
   }
 }
 
-async function rerun(deps: Deps, targetKey: string, options: GuideOptions): Promise<{ ok: boolean; error?: string }> {
+async function rerun(deps: Deps, targetKey: string, { reviewAgent, ...options }: RerunOptions): Promise<{ ok: boolean; error?: string }> {
   const m = await deps.store.getReview(targetKey);
   if (!m || !m.projectId) return { ok: false, error: "Unknown review or missing project." };
-  const unavailable = options.agent ? await machineUnavailable(deps.bb, options.agent, "guide writer", "here") : await guideWriterUnavailable(deps.bb, deps.store);
+  const unavailable = (options.agent ? await machineUnavailable(deps.bb, options.agent, "guide writer", "here") : await guideWriterUnavailable(deps.bb, deps.store))
+    ?? (reviewAgent ? await machineUnavailable(deps.bb, reviewAgent, "review agent", "here") : null);
   if (unavailable) return { ok: false, error: unavailable };
 
   let patch = "";
@@ -87,6 +94,8 @@ async function rerun(deps: Deps, targetKey: string, options: GuideOptions): Prom
       if (!await tx.getReview(targetKey)) return { ok: false, error: "This review was deleted." };
       // A guide started while GitHub or git answered, as by bb review, is building this review already: one writer, not two.
       if ((await tx.getReview(targetKey))?.status === "generating") return { ok: true };
+      // The review agent picked here is the review's from now on: its automatic review and later conversations start on it.
+      if (reviewAgent) await tx.setLifecycle(targetKey, { reviewAgent });
       run = await rebuildReview(deps, tx, { ...m, projectId }, patch, options);
       await saveRead?.(tx);
       return { ok: true };
