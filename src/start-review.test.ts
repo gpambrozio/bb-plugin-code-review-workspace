@@ -532,4 +532,70 @@ describe("a review agent picked as a review's guide is built", () => {
     expect(agent).toMatchObject({ environment: { type: "host", hostId: "host_maxbook" }, providerId: "codex", model: "gpt-6" });
     await expect(harness.behavior.callRpc("rereview", { targetKey: key, reviewAgent: { ...picked, permissionMode: "full" } })).rejects.toThrow();
   });
+
+  test("an unchanged review agent on a machine that's offline or removed stops Build the guide before the PR is read, saying where to choose another, and keeps nothing", async () => {
+    const { harness, store } = await host();
+    const cases = [
+      // The one kept with the review, which the picker shows and doesn't send.
+      { kept: { ...picked, hostId: "host_old" }, setting: settingsAgent, error: "FloMac Original is offline. Wake it, or choose another machine for the review agent here." },
+      { kept: { ...picked, hostId: "host_gone" }, setting: settingsAgent, error: "The machine chosen for the review agent was removed. Choose another here." },
+      // With none kept, Settings'.
+      { kept: null, setting: { ...settingsAgent, hostId: "host_old" }, error: "FloMac Original is offline. Wake it, or choose another machine for the review agent in Review settings." },
+    ];
+    for (const { kept, setting, error } of cases) {
+      await store.savePreferences({ ...defaultPreferences, guideAgent: settingsWriter, assistantAgent: setting }, (await store.getPreferences()).revision);
+      await store.setLifecycle(key, { reviewAgent: kept });
+      vi.mocked(gh.runGh).mockClear();
+      expect(await harness.behavior.callRpc("startTrackedReview", { targetKey: key })).toEqual({ ok: false, error });
+      expect(gh.runGh).not.toHaveBeenCalled();
+      expect(harness.inspection.sdk.callsTo("threads.spawn")).toEqual([]);
+      expect(await store.getReview(key)).toMatchObject({ status: "tracked", reviewAgent: kept });
+    }
+  });
+
+  test("a review with a conversation of its own is reviewed there, so Settings' review agent's machine doesn't stop its guide", async () => {
+    const { harness, store } = await host();
+    await store.savePreferences({ ...defaultPreferences, guideAgent: settingsWriter, assistantAgent: { ...settingsAgent, hostId: "host_old" } }, (await store.getPreferences()).revision);
+    await store.setAssistantThread(key, "agent");
+    expect(await harness.behavior.callRpc("startTrackedReview", { targetKey: key })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(harness.inspection.sdk.callsTo("threads.spawn").length).toBeGreaterThan(0));
+    expect((await store.getReview(key))?.reviewAgent).toBeUndefined();
+  });
+
+  test("Try again checks both agents' machines before GitHub is read", async () => {
+    const { harness, store } = await host();
+    await store.saveReview({ targetKey: key, kind: "pr", number: 7, repo: "acme/web", status: "error", createdAt: 1, projectId: "p1" });
+    const tries = [
+      { input: { targetKey: key, reviewAgent: { ...picked, hostId: "host_old" } }, error: "FloMac Original is offline. Wake it, or choose another machine for the review agent here." },
+      { input: { targetKey: key, agent: { ...picked, hostId: "host_gone" } }, error: "The machine chosen for the guide writer was removed. Choose another here." },
+    ];
+    for (const { input, error } of tries) {
+      vi.mocked(gh.runGh).mockClear();
+      expect(await harness.behavior.callRpc("rereview", input)).toEqual({ ok: false, error });
+      // Neither the sync's read of the PR nor the snapshot's.
+      expect(gh.runGh).not.toHaveBeenCalled();
+    }
+    // Kept with the review, unchanged, it's checked too.
+    await store.setLifecycle(key, { reviewAgent: { ...picked, hostId: "host_old" } });
+    vi.mocked(gh.runGh).mockClear();
+    expect(await harness.behavior.callRpc("rereview", { targetKey: key })).toEqual({ ok: false, error: "FloMac Original is offline. Wake it, or choose another machine for the review agent here." });
+    expect(gh.runGh).not.toHaveBeenCalled();
+    expect(harness.inspection.sdk.callsTo("threads.spawn")).toEqual([]);
+  });
+
+  test("a start that fails as it saves keeps the review's earlier pick, its diff and its state, and begins no guide", async () => {
+    const { bb, harness, store } = await host();
+    const earlier = { providerId: "claude-code", model: "haiku", reasoningLevel: "low" };
+    await store.saveReview({ targetKey: key, kind: "pr", number: 7, repo: "acme/web", status: "error", createdAt: 1, projectId: "p1" });
+    await store.savePatch(key, "diff --git a/old.ts b/old.ts\n--- a/old.ts\n+++ b/old.ts\n@@ -1 +1 @@\n-a\n+b\n");
+    await store.setLifecycle(key, { reviewAgent: earlier });
+    // The connection drops on a write after the pick's, in the same start.
+    await expect(rerunReview({ bb, store: failingCall(store, "backupGuide"), gh }, key, { reviewAgent: picked })).rejects.toThrow("Connection terminated");
+    expect(await store.getReview(key)).toMatchObject({ status: "error", reviewAgent: earlier });
+    expect(await store.patch(key)).toContain("old.ts");
+    expect(harness.inspection.sdk.callsTo("threads.spawn")).toEqual([]);
+    // Started again, it takes.
+    expect(await rerunReview({ bb, store, gh }, key, { reviewAgent: picked })).toEqual({ ok: true });
+    expect((await store.getReview(key))?.reviewAgent).toEqual(picked);
+  });
 });

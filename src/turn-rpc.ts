@@ -7,7 +7,7 @@ import { ghReplyThreadArgs, runGh } from "./gh";
 import { PAGE_BUDGET_MS, refusalText } from "./github-writes";
 import { requireReviewRevision } from "./review-revision";
 import { forgetPostedReply, postDraftedReply } from "./post-receipts";
-import { rerunReview } from "./rereview";
+import { buildUnavailable, rerunReview } from "./rereview";
 import { baselineOf, feedbackView, guideBehind, headOf, prCommits, remainingBody, sinceReview, summarize } from "./feedback-view";
 import { threadLabel } from "./github/threads";
 import { startVerification } from "./verification";
@@ -57,6 +57,9 @@ export function register(deps: ServeDeps) {
         const review = await store.getReview(targetKey);
         if (!review) return { ok: false, error: "This review no longer exists." };
         if (review.status === "generating") return { ok: true };
+        // The agents' machines first, before GitHub is read.
+        const unavailable = await buildUnavailable(deps, targetKey, { agent, reviewAgent });
+        if (unavailable) return { ok: false, error: unavailable };
         const result = await rerunReview(deps, targetKey, { ...agent ? { agent } : {}, ...reviewAgent ? { reviewAgent } : {} });
         changed(targetKey);
         return result;

@@ -93,8 +93,7 @@ export async function createPrReview(
       // An existing review rebuilds as Re-review does, keeping its guide and comments.
       if (existing) {
         await recordPrState(tx, key, pr.state);
-        if (args.agent) await tx.setLifecycle(key, { reviewAgent: args.agent });
-        run = await rebuildReview(deps, tx, meta, patch);
+        run = await rebuildReview(deps, tx, meta, patch, args.agent ? { reviewAgent: args.agent } : {});
         return { key, told: true };
       }
       // The diff first: a review saved generating without one would stay so.
