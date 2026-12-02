@@ -92,7 +92,7 @@ test("a tracked review's guide writer starts at Settings', and a pick, with its 
   fireEvent.change(within(picker).getByRole("textbox", { name: "Model" }), { target: { value: "sonnet" } });
   fireEvent.click(within(picker).getByRole("button", { name: "Apply execution selection" }));
   fireEvent.change(within(group).getByRole("combobox", { name: "Machine" }), { target: { value: "laptop" } });
-  await waitFor(() => expect(section.getByTestId("bb-provider-model-picker").dataset.routingId).toBe("laptop"));
+  await waitFor(() => expect(within(group).getByTestId("bb-provider-model-picker").dataset.routingId).toBe("laptop"));
   await waitFor(() => expect(section.getByRole("button", { name: "Build the guide" }).hasAttribute("disabled")).toBe(false));
   fireEvent.click(section.getByRole("button", { name: "Build the guide" }));
   await waitFor(() => expect(startTrackedReview).toHaveBeenCalledTimes(2));
@@ -138,7 +138,7 @@ test("a guide that failed tries again on the guide writer picked there, for that
   fireEvent.change(within(picker).getByRole("textbox", { name: "Model" }), { target: { value: "sonnet" } });
   fireEvent.click(within(picker).getByRole("button", { name: "Apply execution selection" }));
   fireEvent.change(within(group).getByRole("combobox", { name: "Machine" }), { target: { value: "laptop" } });
-  await waitFor(() => expect(failed.getByTestId("bb-provider-model-picker").dataset.routingId).toBe("laptop"));
+  await waitFor(() => expect(within(group).getByTestId("bb-provider-model-picker").dataset.routingId).toBe("laptop"));
   fireEvent.click(failed.getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(rereview).toHaveBeenCalledWith({ targetKey: "pr-42", agent: { hostId: "laptop", providerId: "claude-code", model: "sonnet", reasoningLevel: "high" } }));
   slot.lifecycle.unmount();
@@ -220,6 +220,94 @@ test("a pick made before the guide writer setting changes to Project defaults is
   await waitFor(() => expect(startTrackedReview).toHaveBeenCalledTimes(1));
   expect(startTrackedReview.mock.calls[0]![0]).toEqual({ targetKey: "pr-42", agent: { providerId: "claude-code", model: "haiku", reasoningLevel: "high" } });
   answer({ defaults: { providerId: "codex", model: "gpt-6", reasoningLevel: "low", permissionMode: "auto", serviceTier: "default" } });
+  slot.lifecycle.unmount();
+});
+
+test("a tracked review's review agent starts at Settings', and a pick, with its machine, is sent beside the guide writer's, each on its own", async () => {
+  const guideAgent = { providerId: "claude-code", model: "opus", reasoningLevel: "high", permissionMode: "accept-edits" } as const;
+  const assistantAgent = { providerId: "codex", model: "gpt-6", reasoningLevel: "medium", permissionMode: "full" } as const;
+  const startTrackedReview = vi.fn((_input: unknown) => ({ ok: false, error: "Not now." }));
+  const savePreferences = vi.fn();
+  const slot = await reviewPage({ status: "tracked" }, {
+    getPreferences: () => ({ preferences: { ...defaultPreferences, guideAgent, assistantAgent }, revision: 3 }),
+    listMachines: () => machines, startTrackedReview, savePreferences,
+  });
+  const section = within(await slot.findByRole("region", { name: "Tracked pull request" }));
+  const writerGroup = await section.findByRole("group", { name: "Guide writer" });
+  const reviewGroup = await section.findByRole("group", { name: "Review agent" });
+  const writer = await findPicker(within(writerGroup));
+  const reviewer = await findPicker(within(reviewGroup));
+  const model = (picker: HTMLElement) => (within(picker).getByRole("textbox", { name: "Model" }) as HTMLInputElement).value;
+  expect(model(writer)).toBe("opus");
+  expect(model(reviewer)).toBe("gpt-6");
+  expect((within(reviewer).getByRole("textbox", { name: "Provider ID" }) as HTMLInputElement).value).toBe("codex");
+  // Another review agent, on the laptop: only the review agent's pick goes, and the guide writer stays Settings'.
+  fireEvent.change(within(reviewer).getByRole("textbox", { name: "Model" }), { target: { value: "gpt-6-mini" } });
+  fireEvent.click(within(reviewer).getByRole("button", { name: "Apply execution selection" }));
+  fireEvent.change(within(reviewGroup).getByRole("combobox", { name: "Machine" }), { target: { value: "laptop" } });
+  await waitFor(() => expect(within(reviewGroup).getByTestId("bb-provider-model-picker").dataset.routingId).toBe("laptop"));
+  expect(within(writerGroup).getByTestId("bb-provider-model-picker").dataset.routingKind).toBe("primary");
+  expect(model(writer)).toBe("opus");
+  fireEvent.click(section.getByRole("button", { name: "Build the guide" }));
+  await waitFor(() => expect(startTrackedReview).toHaveBeenCalledTimes(1));
+  expect(startTrackedReview.mock.calls[0]![0]).toEqual({ targetKey: "pr-42", reviewAgent: { hostId: "laptop", providerId: "codex", model: "gpt-6-mini", reasoningLevel: "medium" } });
+  // A guide writer picked too goes as its own pick; the review agent's stays as it was.
+  fireEvent.change(within(writer).getByRole("textbox", { name: "Model" }), { target: { value: "sonnet" } });
+  fireEvent.click(within(writer).getByRole("button", { name: "Apply execution selection" }));
+  await waitFor(() => expect(section.getByRole("button", { name: "Build the guide" }).hasAttribute("disabled")).toBe(false));
+  expect(model(reviewer)).toBe("gpt-6-mini");
+  fireEvent.click(section.getByRole("button", { name: "Build the guide" }));
+  await waitFor(() => expect(startTrackedReview).toHaveBeenCalledTimes(2));
+  expect(startTrackedReview.mock.calls[1]![0]).toEqual({ targetKey: "pr-42",
+    agent: { providerId: "claude-code", model: "sonnet", reasoningLevel: "high" },
+    reviewAgent: { hostId: "laptop", providerId: "codex", model: "gpt-6-mini", reasoningLevel: "medium" } });
+  // Settings stay as they are.
+  expect(savePreferences).not.toHaveBeenCalled();
+  slot.lifecycle.unmount();
+});
+
+test("with no review agent in Settings, a tracked review's review agent picker starts at its project's defaults", async () => {
+  const defaults = { providerId: "codex", model: "gpt-6-astra", reasoningLevel: "low", permissionMode: "auto", serviceTier: "default" };
+  const getAgentDefaults = vi.fn((_input: unknown) => ({ defaults }));
+  const startTrackedReview = vi.fn((_input: unknown) => ({ ok: true }));
+  const slot = await reviewPage({ status: "tracked" }, {
+    getAgentDefaults, startTrackedReview,
+    listMachines: () => ({ machines: [{ hostId: "server", name: "Server", connected: true, server: true }] }),
+  });
+  const section = within(await slot.findByRole("region", { name: "Tracked pull request" }));
+  const picker = await findPicker(within(await section.findByRole("group", { name: "Review agent" })));
+  expect((within(picker).getByRole("textbox", { name: "Model" }) as HTMLInputElement).value).toBe("gpt-6-astra");
+  expect(getAgentDefaults).toHaveBeenCalledWith({ targetKey: "pr-42" });
+  // Left as it is, nothing is sent: the review falls back as before.
+  fireEvent.click(section.getByRole("button", { name: "Build the guide" }));
+  await waitFor(() => expect(startTrackedReview).toHaveBeenCalledWith({ targetKey: "pr-42" }));
+  slot.lifecycle.unmount();
+});
+
+test("a review agent already picked for the review is where its picker starts, and isn't sent again", async () => {
+  const assistantAgent = { providerId: "claude-code", model: "opus", reasoningLevel: "high", permissionMode: "full" } as const;
+  const reviewAgent = { hostId: "laptop", providerId: "codex", model: "gpt-6", reasoningLevel: "low" };
+  // It started: the page reloads the review, still failed here, so it can try again.
+  const rereview = vi.fn((_input: unknown) => ({ ok: true }));
+  const slot = await reviewPage({ status: "error", guideError: { at: 1, text: "The guide writer failed." }, reviewAgent }, {
+    getPreferences: () => ({ preferences: { ...defaultPreferences, assistantAgent }, revision: 3 }),
+    listMachines: () => machines, rereview,
+  });
+  const failed = within(await slot.findByRole("alert"));
+  const group = await failed.findByRole("group", { name: "Review agent" });
+  const picker = await findPicker(within(group));
+  expect((within(picker).getByRole("textbox", { name: "Model" }) as HTMLInputElement).value).toBe("gpt-6");
+  expect(within(group).getByTestId("bb-provider-model-picker").dataset.routingId).toBe("laptop");
+  fireEvent.click(failed.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(rereview).toHaveBeenCalledTimes(1));
+  expect(rereview.mock.calls[0]![0]).toEqual({ targetKey: "pr-42" });
+  // Another pick there tries again with it, beside no guide writer pick.
+  fireEvent.change(within(picker).getByRole("textbox", { name: "Model" }), { target: { value: "gpt-6-mini" } });
+  fireEvent.click(within(picker).getByRole("button", { name: "Apply execution selection" }));
+  await waitFor(() => expect(failed.getByRole("button", { name: "Try again" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(failed.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(rereview).toHaveBeenCalledTimes(2));
+  expect(rereview.mock.calls[1]![0]).toEqual({ targetKey: "pr-42", reviewAgent: { hostId: "laptop", providerId: "codex", model: "gpt-6-mini", reasoningLevel: "low" } });
   slot.lifecycle.unmount();
 });
 

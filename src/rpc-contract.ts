@@ -11,8 +11,11 @@ import { agentChoiceSchema, agentExecutionSchema, focusLabelSchema, focusSchema,
 // app.tsx imports the TYPE of this contract only; the backend module never enters the frontend bundle.
 // Other plugins call src/public-contract.ts's methods: nothing here is a contract with them.
 const targetKey = z.object({ targetKey: z.string() }).strict();
-/** A review and the guide writer picked for this one build of its guide, in place of Settings' (src/generate.ts beginGuide). */
-const guideBuild = z.object({ targetKey: z.string(), agent: agentChoiceSchema.optional() }).strict();
+/**
+ * A review and the guide writer picked for this one build of its guide, in place of Settings' (src/generate.ts beginGuide),
+ * and the review agent picked for the review, kept with it in place of Settings' (src/store.ts reviewAgent).
+ */
+const guideBuild = z.object({ targetKey: z.string(), agent: agentChoiceSchema.optional(), reviewAgent: agentChoiceSchema.optional() }).strict();
 /** A line, as Postgres's integer column holds it; 0 is the summary's place (src/draft.ts SUMMARY_AT). */
 const lineNumber = z.number().int().min(0).max(2_147_483_647);
 /** A range's first line. */

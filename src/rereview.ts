@@ -6,7 +6,7 @@ import { machineUnavailable } from "./machines";
 import { gitDiffArgs } from "./gh";
 import { readPrSnapshot } from "./pr-snapshot";
 import { pruneDiffs } from "./feedback-view";
-import { skipRun } from "./agent";
+import { skipRun, type AgentChoice } from "./agent";
 import { mayRunUnattended } from "../lib/trust";
 import { existsSync } from "node:fs";
 import type { AsyncStore } from "./store-queue";
@@ -20,10 +20,16 @@ interface Deps {
 const rerunning = new WeakMap<BbPluginApi, Set<string>>();
 
 /**
- * Re-read the target and regenerate its guide. `notify: false` leaves alerts to the turn that asked for it; `agent`, the
- * guide writer picked for this build in place of Settings'.
+ * A guide build's options, and `reviewAgent`: the review agent picked for the review, kept with it in place of Settings'
+ * (src/store.ts reviewAgent) once its guide starts.
  */
-export async function rerunReview(deps: Deps, targetKey: string, options: GuideOptions = {}): Promise<{ ok: boolean; error?: string }> {
+export interface RerunOptions extends GuideOptions { reviewAgent?: AgentChoice }
+
+/**
+ * Re-read the target and regenerate its guide. `notify: false` leaves alerts to the turn that asked for it; `agent`, the
+ * guide writer picked for this build in place of Settings'; `reviewAgent`, the review agent picked for the review.
+ */
+export async function rerunReview(deps: Deps, targetKey: string, options: RerunOptions = {}): Promise<{ ok: boolean; error?: string }> {
   // A re-review already reading the target starts the guide for both callers.
   const running = rerunning.get(deps.bb) ?? new Set<string>();
   rerunning.set(deps.bb, running);
@@ -36,10 +42,30 @@ export async function rerunReview(deps: Deps, targetKey: string, options: GuideO
   }
 }
 
-async function rerun(deps: Deps, targetKey: string, options: GuideOptions): Promise<{ ok: boolean; error?: string }> {
+/**
+ * Why a guide build started from the review's page can't start now, read before anything reads the PR: the guide writer's
+ * machine (`agent`, else Settings'), and on a first guide, the machine of the review agent that reviews it once it's
+ * written: `reviewAgent`, else the one kept with the review, else Settings'. A review with a conversation of its own is
+ * reviewed there, on that conversation's machine, so its review agent is checked only when one is picked. Nothing is kept:
+ * a review agent left as it is stays the review's, or Settings', as before. Null when both can start.
+ */
+export async function buildUnavailable(deps: Pick<Deps, "bb" | "store">, targetKey: string, { agent, reviewAgent }: Pick<RerunOptions, "agent" | "reviewAgent">): Promise<string | null> {
+  const writer = agent ? await machineUnavailable(deps.bb, agent, "guide writer", "here") : await guideWriterUnavailable(deps.bb, deps.store);
+  if (writer) return writer;
+  const { review, conversation, setting } = await deps.store.exclusive(async (tx) => ({
+    review: await tx.getReview(targetKey), conversation: await tx.getAssistantThread(targetKey), setting: (await tx.getPreferences()).preferences.assistantAgent,
+  }));
+  const firstGuide = review?.status === "tracked" || review?.status === "error";
+  if (!reviewAgent && (!firstGuide || conversation)) return null;
+  const picked = reviewAgent ?? review?.reviewAgent;
+  return machineUnavailable(deps.bb, picked ?? setting, "review agent", picked ? "here" : "in Review settings");
+}
+
+async function rerun(deps: Deps, targetKey: string, options: RerunOptions): Promise<{ ok: boolean; error?: string }> {
   const m = await deps.store.getReview(targetKey);
   if (!m || !m.projectId) return { ok: false, error: "Unknown review or missing project." };
-  const unavailable = options.agent ? await machineUnavailable(deps.bb, options.agent, "guide writer", "here") : await guideWriterUnavailable(deps.bb, deps.store);
+  const unavailable = (options.agent ? await machineUnavailable(deps.bb, options.agent, "guide writer", "here") : await guideWriterUnavailable(deps.bb, deps.store))
+    ?? (options.reviewAgent ? await machineUnavailable(deps.bb, options.reviewAgent, "review agent", "here") : null);
   if (unavailable) return { ok: false, error: unavailable };
 
   let patch = "";
@@ -98,21 +124,27 @@ async function rerun(deps: Deps, targetKey: string, options: GuideOptions): Prom
 
 /**
  * Rebuild an existing review's guide for a new diff, in the caller's block, `tx`, keeping the current guide in case it
- * fails and moving the draft comments. It begins the guide (beginGuide), so call it last in the block, and start the
- * run it returns once the block has ended.
+ * fails and moving the draft comments, and keeping `reviewAgent`, the review agent picked, with the review. It begins
+ * the guide (beginGuide), so call it last in the block, and start the run it returns once the block has ended.
  */
-export async function rebuildReview(deps: Pick<Deps, "bb" | "store">, tx: AsyncStore, m: ReviewMeta & { projectId: string }, patch: string, options: GuideOptions = {}): Promise<() => Promise<void>> {
+export async function rebuildReview(deps: Pick<Deps, "bb" | "store">, tx: AsyncStore, m: ReviewMeta & { projectId: string }, patch: string, { reviewAgent, ...options }: RerunOptions = {}): Promise<() => Promise<void>> {
   const targetKey = m.targetKey;
-  const previous = await tx.patch(targetKey);
-  // If the new guide fails, the current one comes back.
-  await tx.backupGuide(targetKey);
-  const next = ensureGitHeaders(patch);
-  await tx.savePatch(targetKey, next);
-  await tx.saveReview({ ...m, status: "generating" });
-  if (m.headSha) await tx.saveSnapshot(targetKey, m.headSha, next);
-  // Unsent draft comments follow their lines into the new diff; ones whose lines are gone stay flagged.
-  await tx.rebaseDraftComments(targetKey, await reanchorDraft(tx, targetKey, previous, next));
-  await pruneDiffs(tx, (await tx.getReview(targetKey))!);
+  // All or nothing: a write that fails leaves the review as it was, with its earlier pick, and no guide begun.
+  await tx.transaction(async (db) => {
+    // The review agent picked is the review's from now on: its automatic review and later conversations start on it.
+    if (reviewAgent) await db.setLifecycle(targetKey, { reviewAgent });
+    const previous = await db.patch(targetKey);
+    // If the new guide fails, the current one comes back.
+    await db.backupGuide(targetKey);
+    const next = ensureGitHeaders(patch);
+    await db.savePatch(targetKey, next);
+    await db.saveReview({ ...m, status: "generating" });
+    if (m.headSha) await db.saveSnapshot(targetKey, m.headSha, next);
+    // Unsent draft comments follow their lines into the new diff; ones whose lines are gone stay flagged.
+    await db.rebaseDraftComments(targetKey, await reanchorDraft(db, targetKey, previous, next));
+    await pruneDiffs(db, (await db.getReview(targetKey))!);
+  });
+  // Begun once that's committed; the run it returns starts after the block.
   return beginGuide(deps.bb, tx, deps.store, targetKey, m.projectId, options);
 }
 

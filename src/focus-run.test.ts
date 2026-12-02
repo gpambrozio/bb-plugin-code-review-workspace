@@ -85,6 +85,18 @@ test.each([false, true])("focus override uses its provider's lowest mode on remo
   await stopFocusRun(s.bb, s.store, "r");
 });
 
+test("a focus without its own agent runs on the review agent picked for the review, on its machine, not Settings'", async () => {
+  const s = await setup();
+  s.harness.sdk.stub("projects.list", async () => [{ id: "personal", kind: "personal" }]);
+  s.harness.sdk.stub("providers.list", async ({ hostId }: any = {}) => hostId === "remote" ? [{ id: "picked", capabilities: { permissionModes: ["auto", "full"] } }] : []);
+  await s.store.savePreferences({ ...defaultPreferences, assistantAgent: { providerId: "reviewer", model: "large", reasoningLevel: "high", permissionMode: "full" }, focuses: { ...defaultPreferences.focuses, enabled: true, focuses: [{ ...defaultPreferences.focuses.focuses[0], agent: null }] } }, 1);
+  await s.store.setLifecycle("r", { reviewAgent: { hostId: "remote", providerId: "picked", model: "small", reasoningLevel: "low" } });
+  await startFocusRun(s.bb, s.store, "r");
+  await vi.waitFor(() => expect(s.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(1));
+  expect(s.harness.inspection.sdk.callsTo("threads.spawn")[0][0]).toMatchObject({ providerId: "picked", model: "small", reasoningLevel: "low", permissionMode: "auto", environment: { type: "host", hostId: "remote" } });
+  await stopFocusRun(s.bb, s.store, "r");
+});
+
 test.each(["missing", "full-only", "unreadable"])("remote %s override provider fails closed without spawning", async (availability) => {
   const s = await setup();
   s.harness.sdk.stub("hosts.get", async () => makeHostResponse({ id: "remote", name: "Review workstation" }));

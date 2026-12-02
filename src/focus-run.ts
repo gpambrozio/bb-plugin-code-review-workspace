@@ -143,12 +143,14 @@ export async function startFocusRun(bb: BbPluginApi, store: AsyncStore, key: str
         });
         if (!started) return;
         const config = preferences.focuses.focuses.find((entry) => entry.id === focus.focusId)!;
-        const selected = config.agent ?? preferences.assistantAgent;
+        // The review agent picked for this review, else Settings': the focus's own agent runs on its machine.
+        const reviewAgent = review.reviewAgent ?? preferences.assistantAgent;
+        const selected = config.agent ?? reviewAgent;
         // Never inherit the review agent's permission mode, even when no override is set.
         const execution = selected ? { providerId: selected.providerId, model: selected.model, reasoningLevel: selected.reasoningLevel, ...(selected.serviceTier ? { serviceTier: selected.serviceTier } : {}) } : null;
         const defaults = execution ?? await bb.sdk.projects.defaultExecutionOptions({ projectId: review.projectId! });
-        const placement = await agentPlacement(bb, preferences.assistantAgent, review.projectId!);
-        const hostId = preferences.assistantAgent?.hostId;
+        const placement = await agentPlacement(bb, reviewAgent, review.projectId!);
+        const hostId = reviewAgent?.hostId;
         let lookupError: unknown;
         const providers = await bb.sdk.providers.list(hostId ? { hostId } : undefined).catch((error: unknown) => { lookupError = error; return []; });
         const modes = providers.find((provider) => provider.id === defaults?.providerId)?.capabilities.permissionModes ?? [];
