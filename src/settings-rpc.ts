@@ -42,9 +42,10 @@ export function register(deps: ServeDeps) {
       return result;
     },
     async getAgentDefaults(input) {
-      // A review's agents run in its project; panel-started reviews in the personal project (see startReview).
+      // A review's agents run in its project; a thread's folder's review in the thread's; panel-started reviews in the
+      // personal project (see startReview).
       try {
-        const projectId = (input && (await store.getReview(input.targetKey))?.projectId) || await personalProjectId(bb);
+        const projectId = (input && ("targetKey" in input ? (await store.getReview(input.targetKey))?.projectId : input.projectId)) || await personalProjectId(bb);
         const d = projectId ? await bb.sdk.projects.defaultExecutionOptions({ projectId }) : null;
         // A custom guide writer starts at the mode it runs at on the defaults.
         const { permissionMode: writerMode } = projectId && d ? await guideWriterMode(bb, projectId, d) : {};

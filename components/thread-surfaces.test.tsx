@@ -11,6 +11,7 @@ import appModule from "../app";
 import { defaultPreferences } from "../src/preferences";
 import { ReviewChangesSegment, ReviewTab, useReviewChangesVisible, useReviewTabVisible } from "./ThreadSurfaces";
 import { useAskedNotPushed } from "../lib/workspace-store";
+import { findPicker } from "./provider-picker.test-support";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() }, Toaster: () => null }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -145,26 +146,110 @@ test("across many threads, Review changes reads BB's git status of each folder a
   expect(slot.rpcCalls.filter((call) => call.method === "threadLinks").length).toBeLessThanOrEqual(2);
 });
 
-test("Review changes starts the folder's review and opens it; with one, it reads Review · 2 open ↗ and goes straight to it", async () => {
-  const reviewThreadChanges = vi.fn(() => ({ ok: true, targetKey: "br-new" }));
-  const props = { threadId: "t-start", projectId: "p1", environment: { id: "env-start" }, segments: [], isExpanded: false, onToggle: () => {} };
-  const start = renderSlot({ component: ReviewChangesSegment }, props, { rpc: handlers({ folders: { "env-start": { files: 2 } }, rpc: { reviewThreadChanges } }) });
-  const button = await start.findByRole("button", { name: "Review changes" });
+const segmentProps = (threadId: string, environmentId: string) => ({ threadId, projectId: "p1", environment: { id: environmentId }, segments: [], isExpanded: false, onToggle: () => {} });
+/** The server's startThreadReview: asked first (openOnly), `first`; with the agents picked, `then`. */
+const starting = (first: unknown, then: unknown = { ok: true, targetKey: "br-new" }) => vi.fn((input: { openOnly?: true }) => input.openOnly ? first : then);
+const machines = { machines: [{ hostId: "server", name: "Server", connected: true, server: true }, { hostId: "laptop", name: "Laptop", connected: true, server: false }] };
+
+test("Review changes asks which agents before it starts the folder's review: nothing starts until Start review, and Cancel starts nothing", async () => {
+  const startThreadReview = starting({ ok: true, unstarted: true });
+  const reviewThreadChanges = vi.fn();
+  const savePreferences = vi.fn();
+  const guideAgent = { providerId: "claude-code", model: "opus", reasoningLevel: "high", permissionMode: "accept-edits" } as const;
+  const defaults = { providerId: "codex", model: "gpt-6-astra", reasoningLevel: "low", permissionMode: "auto" };
+  const getAgentDefaults = vi.fn((_input: unknown) => ({ defaults }));
+  const slot = renderSlot({ component: ReviewChangesSegment }, segmentProps("t-start", "env-start"), { rpc: handlers({ folders: { "env-start": { files: 2 } }, rpc: {
+    startThreadReview, reviewThreadChanges, savePreferences, getAgentDefaults, listMachines: () => machines,
+    getPreferences: () => ({ preferences: { ...defaultPreferences, guideAgent }, revision: 3 }),
+  } }) });
+  const button = await slot.findByRole("button", { name: "Review changes" });
   expect([button.textContent, button.title]).toEqual(["Review changes", "Review this folder’s changes"]);
   fireEvent.click(button);
-  await waitFor(() => expect(start.navigateCalls).toEqual([{ method: "toPluginPanel", path: "review", options: { subPath: "br-new" } }]));
-  expect(reviewThreadChanges).toHaveBeenCalledWith({ threadId: "t-start" });
+  // Asked first: no review to open, so it asks which agents, and nothing has started.
+  const dialog = within(await slot.findByRole("dialog", { name: "Review this folder’s changes" }));
+  expect(startThreadReview.mock.calls).toEqual([[{ threadId: "t-start", openOnly: true }]]);
+  expect(slot.navigateCalls).toEqual([]);
+  // The guide writer at Settings'; the review agent, with no setting, at the defaults of the thread's project.
+  const writer = await dialog.findByRole("group", { name: "Guide writer" });
+  const writerPicker = await findPicker(within(writer));
+  expect((within(writerPicker).getByRole("textbox", { name: "Model" }) as HTMLInputElement).value).toBe("opus");
+  const reviewer = await dialog.findByRole("group", { name: "Review agent" });
+  const reviewerPicker = await findPicker(within(reviewer));
+  expect((within(reviewerPicker).getByRole("textbox", { name: "Model" }) as HTMLInputElement).value).toBe("gpt-6-astra");
+  expect(getAgentDefaults).toHaveBeenCalledWith({ projectId: "p1" });
+  // Two machines: each picker has the machine choice.
+  expect(within(writer).getByRole("combobox", { name: "Machine" })).toBeTruthy();
+  expect(within(reviewer).getByRole("combobox", { name: "Machine" })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+  expect(startThreadReview).toHaveBeenCalledTimes(1);
+  expect(reviewThreadChanges).not.toHaveBeenCalled();
+  expect(slot.navigateCalls).toEqual([]);
+  expect(savePreferences).not.toHaveBeenCalled();
+});
+
+test("Review changes starts the review on the agents picked, each sent alone, and opens it; left as they are, none is sent", async () => {
+  const startThreadReview = starting({ ok: true, unstarted: true });
+  const savePreferences = vi.fn();
+  const defaults = { providerId: "codex", model: "gpt-6-astra", reasoningLevel: "low", permissionMode: "auto" };
+  const rpc = { startThreadReview, savePreferences, getAgentDefaults: () => ({ defaults }), listMachines: () => machines };
+  const slot = renderSlot({ component: ReviewChangesSegment }, segmentProps("t-pick", "env-pick"), { rpc: handlers({ folders: { "env-pick": { files: 2 } }, rpc }) });
+  fireEvent.click(await slot.findByRole("button", { name: "Review changes" }));
+  let dialog = within(await slot.findByRole("dialog", { name: "Review this folder’s changes" }));
+  const writer = await dialog.findByRole("group", { name: "Guide writer" });
+  const writerPicker = await findPicker(within(writer));
+  // Another model for the guide writer; the review agent on the laptop.
+  fireEvent.change(within(writerPicker).getByRole("textbox", { name: "Model" }), { target: { value: "gpt-6" } });
+  fireEvent.click(within(writerPicker).getByRole("button", { name: "Apply execution selection" }));
+  const reviewer = await dialog.findByRole("group", { name: "Review agent" });
+  await findPicker(within(reviewer));
+  fireEvent.change(within(reviewer).getByRole("combobox", { name: "Machine" }), { target: { value: "laptop" } });
+  await waitFor(() => expect(within(reviewer).getByTestId("bb-provider-model-picker").dataset.routingId).toBe("laptop"));
+  fireEvent.click(dialog.getByRole("button", { name: "Start review" }));
+  await waitFor(() => expect(slot.navigateCalls).toEqual([{ method: "toPluginPanel", path: "review", options: { subPath: "br-new" } }]));
+  expect(startThreadReview.mock.calls.slice(1)).toEqual([[{
+    threadId: "t-pick",
+    agent: { providerId: "codex", model: "gpt-6", reasoningLevel: "low" },
+    reviewAgent: { hostId: "laptop", providerId: "codex", model: "gpt-6-astra", reasoningLevel: "low" },
+  }]]);
+  await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
+  expect(savePreferences).not.toHaveBeenCalled();
   cleanup();
 
-  const failing = renderSlot({ component: ReviewChangesSegment }, { ...props, threadId: "t-fail", environment: { id: "env-fail" } }, { rpc: handlers({ folders: { "env-fail": { files: 2 } }, rpc: { reviewThreadChanges: () => ({ ok: false, error: "This thread’s folder isn’t ready yet. Try again once it is." }) } }) });
+  // Left as they are: no pick goes, and the review starts on Settings' agents, as before.
+  const plain = starting({ ok: true, unstarted: true });
+  const again = renderSlot({ component: ReviewChangesSegment }, segmentProps("t-plain", "env-plain"), { rpc: handlers({ folders: { "env-plain": { files: 2 } }, rpc: { ...rpc, startThreadReview: plain } }) });
+  fireEvent.click(await again.findByRole("button", { name: "Review changes" }));
+  dialog = within(await again.findByRole("dialog", { name: "Review this folder’s changes" }));
+  await findPicker(within(await dialog.findByRole("group", { name: "Review agent" })));
+  fireEvent.click(dialog.getByRole("button", { name: "Start review" }));
+  await waitFor(() => expect(plain).toHaveBeenCalledTimes(2));
+  expect(plain.mock.calls[1]).toEqual([{ threadId: "t-plain" }]);
+});
+
+test("Review changes says why when the review can't start: before asking, as a toast; on Start review, in the dialog, which stays", async () => {
+  const failing = renderSlot({ component: ReviewChangesSegment }, segmentProps("t-fail", "env-fail"), { rpc: handlers({ folders: { "env-fail": { files: 2 } }, rpc: { startThreadReview: starting({ ok: false, error: "This thread’s folder isn’t ready yet. Try again once it is." }) } }) });
   fireEvent.click(await failing.findByRole("button", { name: "Review changes" }));
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This thread’s folder isn’t ready yet. Try again once it is."));
+  expect(failing.queryByRole("dialog")).toBeNull();
   expect(failing.navigateCalls).toEqual([]);
   cleanup();
 
+  const offline = starting({ ok: true, unstarted: true }, { ok: false, error: "Laptop is offline. Wake it, or choose another machine for the review agent here." });
+  const slot = renderSlot({ component: ReviewChangesSegment }, segmentProps("t-offline", "env-offline-pick"), { rpc: handlers({ folders: { "env-offline-pick": { files: 2 } }, rpc: { startThreadReview: offline, listMachines: () => machines } }) });
+  fireEvent.click(await slot.findByRole("button", { name: "Review changes" }));
+  const dialog = within(await slot.findByRole("dialog", { name: "Review this folder’s changes" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Start review" }));
+  expect((await dialog.findByRole("alert")).textContent).toBe("Laptop is offline. Wake it, or choose another machine for the review agent here.");
+  expect(slot.getByRole("dialog")).toBeTruthy();
+  expect(slot.navigateCalls).toEqual([]);
+});
+
+test("Review changes with a review already: one the index links goes straight to it, and one the server finds opens as it is, asking no agents", async () => {
   // With a review, it goes to it, the one the thread's Review tab shows, asking the server nothing.
-  const opening = vi.fn(() => ({ ok: true, targetKey: "br-elsewhere" }));
-  const existing = renderSlot({ component: ReviewChangesSegment }, { ...props, threadId: "t-open", environment: { id: "env-open" } }, { rpc: handlers({ folders: { "env-open": { files: 0 } }, links: [folderReview("env-open")], rpc: { reviewThreadChanges: opening } }) });
+  const opening = starting({ ok: true, targetKey: "br-elsewhere" });
+  const existing = renderSlot({ component: ReviewChangesSegment }, segmentProps("t-open", "env-open"), { rpc: handlers({ folders: { "env-open": { files: 0 } }, links: [folderReview("env-open")], rpc: { startThreadReview: opening } }) });
   const open = await existing.findByRole("button", { name: "Review, 2 comments open" });
   expect([open.textContent, open.title]).toEqual(["Review · 2 open", "Go to this review"]);
   // It goes to the review, as Main thread ↗ on the review's page comes back.
@@ -175,19 +260,30 @@ test("Review changes starts the folder's review and opens it; with one, it reads
   cleanup();
 
   // Nothing open reads "Review"; with its machine offline, it goes there all the same.
-  const offline = renderSlot({ component: ReviewChangesSegment }, { ...props, threadId: "t-off", environment: { id: "env-offline" } }, { rpc: handlers({ open: 0, folders: { "env-offline": { files: 0 } }, links: [folderReview("env-offline")], rpc: { reviewThreadChanges: () => ({ ok: false, error: "This thread’s folder isn’t ready yet." }) } }) });
+  const offline = renderSlot({ component: ReviewChangesSegment }, segmentProps("t-off", "env-offline"), { rpc: handlers({ open: 0, folders: { "env-offline": { files: 0 } }, links: [folderReview("env-offline")], rpc: { startThreadReview: starting({ ok: false, error: "This thread’s folder isn’t ready yet." }) } }) });
   const plain = await offline.findByRole("button", { name: "Review, no comments open" });
   expect(plain.textContent).toBe("Review");
   fireEvent.click(plain);
   await waitFor(() => expect(offline.navigateCalls).toEqual([{ method: "toPluginPanel", path: "review", options: { subPath: "br-env-offline" } }]));
-  expect(toast.error).toHaveBeenCalledTimes(1);
+  expect(toast.error).not.toHaveBeenCalled();
+  cleanup();
+
+  // One the index doesn't link yet, as one bb review started a moment ago: the server opens it, no agents asked.
+  const found = starting({ ok: true, targetKey: "br-found" });
+  const unlinked = renderSlot({ component: ReviewChangesSegment }, segmentProps("t-found", "env-found"), { rpc: handlers({ folders: { "env-found": { files: 2 } }, rpc: { startThreadReview: found } }) });
+  fireEvent.click(await unlinked.findByRole("button", { name: "Review changes" }));
+  await waitFor(() => expect(unlinked.navigateCalls).toEqual([{ method: "toPluginPanel", path: "review", options: { subPath: "br-found" } }]));
+  expect(found.mock.calls).toEqual([[{ threadId: "t-found", openOnly: true }]]);
+  expect(unlinked.queryByRole("dialog")).toBeNull();
 });
 
-test("Review changes on a branch whose PR's review the folder joined goes to that review, asking it to open on Not pushed yet", async () => {
-  const props = { threadId: "t-join", projectId: "p1", environment: { id: "env-join" }, segments: [], isExpanded: false, onToggle: () => {} };
-  const slot = renderSlot({ component: ReviewChangesSegment }, props, { rpc: handlers({ folders: { "env-join": { files: 2 } }, rpc: { reviewThreadChanges: () => ({ ok: true, targetKey: "pr-7", joined: true }) } }) });
+test("Review changes on a branch whose PR's review the folder joined goes to that review, asking no agents, and asks it to open on Not pushed yet", async () => {
+  const joining = starting({ ok: true, targetKey: "pr-7", joined: true });
+  const slot = renderSlot({ component: ReviewChangesSegment }, segmentProps("t-join", "env-join"), { rpc: handlers({ folders: { "env-join": { files: 2 } }, rpc: { startThreadReview: joining } }) });
   fireEvent.click(await slot.findByRole("button", { name: "Review changes" }));
   await waitFor(() => expect(slot.navigateCalls).toEqual([{ method: "toPluginPanel", path: "review", options: { subPath: "pr-7" } }]));
+  expect(joining.mock.calls).toEqual([[{ threadId: "t-join", openOnly: true }]]);
+  expect(slot.queryByRole("dialog")).toBeNull();
   expect(renderHook(() => useAskedNotPushed("pr-7")).result.current).toEqual(expect.any(Number));
   // A review the folder didn't join opens as it does.
   expect(renderHook(() => useAskedNotPushed("br-new")).result.current).toBeNull();

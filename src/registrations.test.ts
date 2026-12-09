@@ -146,6 +146,7 @@ test("the plugin registers the same RPC methods, tools, CLI subcommands, listene
       "startFixThread",
       "startPass",
       "startReview",
+      "startThreadReview",
       "startTrackedReview",
       "stopFocusRun",
       "stopGuide",

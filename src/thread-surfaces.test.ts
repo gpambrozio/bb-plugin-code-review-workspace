@@ -64,6 +64,59 @@ test("Review changes says why when the folder can't be reviewed, and starts noth
   expect(s.spawns).toHaveLength(0);
 });
 
+test("Review changes asked first (openOnly) starts nothing where it would start a review, and opens one there is as it is, picks or not", async () => {
+  const s = await setup();
+  const store = testStore(s.bb);
+  expect(await s.call("startThreadReview", { threadId: "main", openOnly: true })).toEqual({ ok: true, unstarted: true });
+  expect(await s.call("threadLinks", null)).toEqual({ reviewChangesLine: true, reviews: [], agents: [] });
+  expect(await store.listReviews()).toEqual([]);
+  // Nor did it read the folder's git.
+  expect(s.calls).toEqual([]);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(s.spawns).toHaveLength(0);
+  // Started on Settings' agents, as other plugins start it: asked first again, it only opens it.
+  expect(await s.call("reviewThreadChanges", { threadId: "main" })).toEqual({ ok: true, targetKey: key });
+  await expect.poll(() => s.spawns.length).toBe(1);
+  expect(await s.call("startThreadReview", { threadId: "main", openOnly: true })).toEqual({ ok: true, targetKey: key });
+  // Picks for a review there is change nothing: no guide rebuilt, no review agent kept.
+  const reads = s.calls.length;
+  const picked = { providerId: "codex", model: "gpt-6", reasoningLevel: "low" };
+  expect(await s.call("startThreadReview", { threadId: "main", agent: picked, reviewAgent: picked })).toEqual({ ok: true, targetKey: key });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(s.spawns).toHaveLength(1);
+  expect(s.calls).toHaveLength(reads);
+  expect((await store.getReview(key))?.reviewAgent).toBeUndefined();
+});
+
+test("Review changes starts the folder's review on the agents picked: the guide writer builds its guide, the review agent is kept with it, and Settings stay", async () => {
+  const s = await setup();
+  const store = testStore(s.bb);
+  const before = await store.getPreferences();
+  const writer = { providerId: "codex", model: "gpt-6", reasoningLevel: "low", serviceTier: "fast" };
+  const reviewer = { hostId: "host_max", providerId: "claude-code", model: "sonnet", reasoningLevel: "high" };
+  expect(await s.call("startThreadReview", { threadId: "main", agent: writer, reviewAgent: reviewer })).toEqual({ ok: true, targetKey: key });
+  expect(await store.getReview(key)).toMatchObject({ status: "generating", reviewAgent: reviewer, mainThread: { threadId: "main" } });
+  await expect.poll(() => s.spawns.length).toBe(1);
+  expect(s.spawns[0]).toMatchObject({ title: expect.stringMatching(/^Generate guide: /), providerId: "codex", model: "gpt-6", reasoningLevel: "low", serviceTier: "fast" });
+  expect(await store.getPreferences()).toEqual(before);
+});
+
+test("Review changes with a pick on a machine that's offline or removed says so before the folder is read, and starts nothing", async () => {
+  const s = await setup();
+  // The folder's machine is there; the laptop is offline; another was removed.
+  s.harness.sdk.stub("hosts.get", async ({ hostId }: { hostId: string }) => {
+    if (hostId === "host_gone") throw Object.assign(new Error("HTTP 404: Host not found"), { status: 404 });
+    return hostId === "host_laptop" ? { id: hostId, name: "Laptop", status: "disconnected", lifecycle: { phase: "active" } } : { id: "host_max", name: "MaxBook", status: "connected", lifecycle: { phase: "active" } };
+  });
+  const agent = { providerId: "codex", model: "gpt-6", reasoningLevel: "low" };
+  expect(await s.call("startThreadReview", { threadId: "main", agent: { ...agent, hostId: "host_laptop" } })).toEqual({ ok: false, error: "Laptop is offline. Wake it, or choose another machine for the guide writer here." });
+  expect(await s.call("startThreadReview", { threadId: "main", reviewAgent: { ...agent, hostId: "host_gone" } })).toEqual({ ok: false, error: "The machine chosen for the review agent was removed. Choose another here." });
+  // The folder's git wasn't read.
+  expect(s.calls).toEqual([]);
+  expect(await testStore(s.bb).listReviews()).toEqual([]);
+  expect(s.spawns).toHaveLength(0);
+});
+
 test("the index lists each review by its main thread, the threads before it, its Sends', and its folder, never the archived, with the plugin's own agents; it reads no git", async () => {
   const s = await setup();
   const store = testStore(s.bb);
