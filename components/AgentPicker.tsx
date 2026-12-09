@@ -30,7 +30,9 @@ const ROLES = {
  * agent, model, and effort bb remembers for the project it runs in (`targetKey`'s, else `projectId`, where a review
  * not started yet will run, else the personal project panel-started reviews run in), as it would get with no pick, and
  * follows Settings as they change. A pick goes to this review or build alone, and stays through such a change; Settings stay as they are. `onChange` is told the pick, or
- * null while it's the default, so what starts falls back as one started without a pick does.
+ * null while it's the default, so what starts falls back as one started without a pick does. It's one row: its label,
+ * the machine where there's a choice (its "Machine" for screen readers alone), then the model, wrapping only where the
+ * width runs out, as in a phone's drawer.
  */
 export function AgentPicker({ role, targetKey, projectId, current, disabled, onChange, className }: {
   role: keyof typeof ROLES;
@@ -78,7 +80,7 @@ export function AgentPicker({ role, targetKey, projectId, current, disabled, onC
   return <div role="group" aria-label={label} className={cn("flex min-w-0 flex-wrap items-center gap-2 px-2.5 py-1.5 text-sm", className)}>
     <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
     {/* Where bb has more than one machine to run it on, or the chosen one is gone. */}
-    {machines && (machines.length > 1 || gone) && <MachineSelect hostId={hostId} machines={machines} disabled={disabled} onChange={(next) => setPicked((current) => {
+    {machines && (machines.length > 1 || gone) && <MachineSelect compact hostId={hostId} machines={machines} disabled={disabled} onChange={(next) => setPicked((current) => {
       const { hostId: _previous, ...rest } = current ?? agent;
       return next ? { hostId: next, ...rest } : rest;
     })} />}

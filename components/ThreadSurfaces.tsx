@@ -156,7 +156,8 @@ function StartThreadReview({ threadId, projectId, open, onOpenChange, onStarted 
     } finally { setBusy(false); }
   }
   return <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
-    <DialogContent className="sm:max-w-lg">
+    {/* Wide enough for each picker's label, machine and model on one row. */}
+    <DialogContent className="sm:max-w-xl">
       <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); void start(); }}>
         <DialogHeader>
           <DialogTitle>Review this folder’s changes</DialogTitle>

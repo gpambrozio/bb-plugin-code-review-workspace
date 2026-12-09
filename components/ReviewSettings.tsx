@@ -8,6 +8,7 @@ import { ASSISTANT_INSTRUCTIONS_LIMIT, AUTO_START_REPOS_LIMIT, REPO_PATTERN, def
 import { defaultKnobs, type KnobId, type Knobs } from "../lib/knobs";
 import { REMOVAL_REASON_WORDS } from "../lib/removal-reasons";
 import { withDefaults } from "../lib/settings";
+import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
 import { useReviewSession } from "../lib/review-session";
@@ -32,15 +33,18 @@ type AgentUpdate = (agent: AgentExecution | null) => AgentExecution | null;
 export type Machines = readonly Machine[] | null | undefined;
 
 /** The bb server is the default machine, stored as no machine so the choice follows a server move. */
-export function MachineSelect({ hostId, machines, disabled, onChange }: {
-  hostId?: string; machines: Machines; disabled: boolean; onChange(hostId: string | undefined): void;
+export function MachineSelect({ hostId, machines, disabled, compact = false, onChange }: {
+  hostId?: string; machines: Machines; disabled: boolean;
+  /** In a row with a label and a model picker (AgentPicker): "Machine" is for screen readers, and the select is narrower. */
+  compact?: boolean;
+  onChange(hostId: string | undefined): void;
 }) {
   const server = machines?.find((machine) => machine.server);
   const others = machines?.filter((machine) => !machine.server) ?? [];
   const value = hostId && hostId !== server?.hostId ? hostId : "";
   return <label className="flex min-w-0 items-center gap-2 text-sm">
-    <span className="text-muted-foreground">Machine</span>
-    <select aria-label="Machine" disabled={disabled} value={value} onChange={(event) => onChange(event.target.value || undefined)} className="h-8 min-w-0 rounded-md border border-border bg-background px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 pointer-coarse:h-11">
+    <span className={compact ? "sr-only" : "text-muted-foreground"}>Machine</span>
+    <select aria-label="Machine" disabled={disabled} value={value} onChange={(event) => onChange(event.target.value || undefined)} className={cn("h-8 min-w-0 rounded-md border border-border bg-background px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 pointer-coarse:h-11", compact && "max-w-48 truncate")}>
       <option value="">{server ? `${server.name} (server)` : "bb server"}</option>
       {others.map((machine) => <option key={machine.hostId} value={machine.hostId}>{machine.connected ? machine.name : `${machine.name} (offline)`}</option>)}
       {value && !others.some((machine) => machine.hostId === value) && <option value={value}>{machines ? "Removed machine" : value}</option>}

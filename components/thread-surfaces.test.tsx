@@ -177,9 +177,14 @@ test("Review changes asks which agents before it starts the folder's review: not
   const reviewerPicker = await findPicker(within(reviewer));
   expect((within(reviewerPicker).getByRole("textbox", { name: "Model" }) as HTMLInputElement).value).toBe("gpt-6-astra");
   expect(getAgentDefaults).toHaveBeenCalledWith({ projectId: "p1" });
-  // Two machines: each picker has the machine choice.
-  expect(within(writer).getByRole("combobox", { name: "Machine" })).toBeTruthy();
-  expect(within(reviewer).getByRole("combobox", { name: "Machine" })).toBeTruthy();
+  // Two machines: each picker has the machine choice, in one row with its label and the model, "Machine" for screen
+  // readers alone, so the three fit on a line.
+  for (const group of [writer, reviewer]) {
+    const machine = within(group).getByRole("combobox", { name: "Machine" });
+    expect(within(group).getByText("Machine").className).toBe("sr-only");
+    expect(Array.from(group.children).map((child) => child.contains(machine) ? "machine" : child.getAttribute("data-testid") ?? child.textContent)).toEqual([group === writer ? "Guide writer" : "Review agent", "machine", "bb-provider-model-picker"]);
+    expect(group.className).toContain("flex-wrap");
+  }
   fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
