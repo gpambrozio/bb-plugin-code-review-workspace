@@ -148,8 +148,9 @@ export const rpcContract = defineRpcContract({
   },
   // Seeds a custom agent selection with the panel project's remembered defaults, and a custom guide writer with the
   // mode it runs at on them (src/generate.ts guideWriterMode); without one, the project's own.
-  // With a targetKey, the defaults of the project that review's agents run in; else the personal project's.
-  getAgentDefaults: { input: z.object({ targetKey: z.string() }).strict().nullable(), output: z.object({ defaults: agentExecutionSchema.nullable(), guideWriterMode: z.enum(["accept-edits", "auto"]).optional() }) },
+  // With a targetKey, the defaults of the project that review's agents run in; with a projectId, that project's, where a
+  // review not started yet will run (Review changes above a thread's message box); else the personal project's.
+  getAgentDefaults: { input: z.union([z.object({ targetKey: z.string() }).strict(), z.object({ projectId: z.string().min(1) }).strict()]).nullable(), output: z.object({ defaults: agentExecutionSchema.nullable(), guideWriterMode: z.enum(["accept-edits", "auto"]).optional() }) },
   // A machine's providers and the permission modes each runs in, so Settings can say when an agent can't be restricted.
   // The bb server's without a hostId; none when they can't be read.
   getProviderModes: {
@@ -701,6 +702,16 @@ export const rpcContract = defineRpcContract({
       })),
       agents: z.array(z.string()),
     }),
+  },
+  /**
+   * Review changes, as reviewThreadChanges, on the agents picked: the guide writer (`agent`) for the guide it builds, and
+   * the review agent (`reviewAgent`), kept with the review in place of Settings' (src/store.ts reviewAgent). A review that's
+   * there, or that the folder joins, opens as it is and takes neither. `openOnly`: one it would start isn't, and it
+   * answers `unstarted`, for the page to ask which agents first.
+   */
+  startThreadReview: {
+    input: z.object({ threadId: z.string().min(1), agent: agentChoiceSchema.optional(), reviewAgent: agentChoiceSchema.optional(), openOnly: z.literal(true).optional() }).strict(),
+    output: z.object({ ok: z.boolean(), error: z.string().optional(), targetKey: z.string().optional(), joined: z.literal(true).optional(), unstarted: z.literal(true).optional() }),
   },
   /** One review as a thread page shows it, with its place for its id, and how many of its comments are open; null once it's gone. */
   threadReview: { input: targetKey, output: z.object({ review: z.any().nullable(), open: z.number().int().min(0) }) },

@@ -27,14 +27,17 @@ const ROLES = {
 /**
  * The agent picked as you start a review or build its guide: the review agent (`role` "review") or the guide writer
  * ("guide"). It starts at `current`, the review agent already picked for the review, else that agent's setting, else the
- * agent, model, and effort bb remembers for the project it runs in (`targetKey`'s, else the personal project
- * panel-started reviews run in), as it would get with no pick, and follows Settings as they change. A pick goes to this
- * review or build alone, and stays through such a change; Settings stay as they are. `onChange` is told the pick, or
- * null while it's the default, so what starts falls back as one started without a pick does.
+ * agent, model, and effort bb remembers for the project it runs in (`targetKey`'s, else `projectId`, where a review
+ * not started yet will run, else the personal project panel-started reviews run in), as it would get with no pick, and
+ * follows Settings as they change. A pick goes to this review or build alone, and stays through such a change; Settings stay as they are. `onChange` is told the pick, or
+ * null while it's the default, so what starts falls back as one started without a pick does. It's one row: its label,
+ * the machine where there's a choice (its "Machine" for screen readers alone), then the model, wrapping only where the
+ * width runs out, as in a phone's drawer.
  */
-export function AgentPicker({ role, targetKey, current, disabled, onChange, className }: {
+export function AgentPicker({ role, targetKey, projectId, current, disabled, onChange, className }: {
   role: keyof typeof ROLES;
   targetKey?: string;
+  projectId?: string;
   current?: AgentChoice | null;
   disabled: boolean;
   onChange(agent: AgentChoice | null): void;
@@ -60,9 +63,9 @@ export function AgentPicker({ role, targetKey, current, disabled, onChange, clas
   useEffect(() => {
     if (!needsDefaults) return;
     let live = true;
-    rpc.call("getAgentDefaults", targetKey ? { targetKey } : null).then((result) => result.defaults, () => null).then((read) => { if (live) setDefaults(read ? choiceOf(read) : null); });
+    rpc.call("getAgentDefaults", targetKey ? { targetKey } : projectId ? { projectId } : null).then((result) => result.defaults, () => null).then((read) => { if (live) setDefaults(read ? choiceOf(read) : null); });
     return () => { live = false; };
-  }, [rpc, needsDefaults, targetKey]);
+  }, [rpc, needsDefaults, targetKey, projectId]);
   /** What it gets with no pick; undefined while it's read, UNSET_AGENT when there's none. */
   const base = useMemo(() => custom ? choiceOf(custom) : !loaded || defaults === undefined ? undefined : defaults ?? UNSET_AGENT, [loaded, custom, defaults]);
   // A pick you made stays yours when Settings change; left alone, it follows them.
@@ -77,7 +80,7 @@ export function AgentPicker({ role, targetKey, current, disabled, onChange, clas
   return <div role="group" aria-label={label} className={cn("flex min-w-0 flex-wrap items-center gap-2 px-2.5 py-1.5 text-sm", className)}>
     <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
     {/* Where bb has more than one machine to run it on, or the chosen one is gone. */}
-    {machines && (machines.length > 1 || gone) && <MachineSelect hostId={hostId} machines={machines} disabled={disabled} onChange={(next) => setPicked((current) => {
+    {machines && (machines.length > 1 || gone) && <MachineSelect compact hostId={hostId} machines={machines} disabled={disabled} onChange={(next) => setPicked((current) => {
       const { hostId: _previous, ...rest } = current ?? agent;
       return next ? { hostId: next, ...rest } : rest;
     })} />}

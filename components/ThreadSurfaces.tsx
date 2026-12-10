@@ -1,18 +1,19 @@
 // What BB's thread pages show of the reviews (app.tsx): Review changes in the row above a thread's message box, beside
-// BB's own Changed files, and the Review tab beside a thread linked to a review: its id and name, its comments with where
-// each stands, the review agent's chat, and Review ↗.
+// BB's own Changed files, which asks which agents to start a new review on, and the Review tab beside a thread linked to
+// a review: its id and name, its comments with where each stands, the review agent's chat, and Review ↗.
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { experimental_DetailRow as DetailRow, experimental_Icon as HostIcon, experimental_usePluginId, ThreadChat, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalThreadContextSegmentInput, ExperimentalThreadContextSegmentProps, ExperimentalThreadInfoProps, ExperimentalThreadRowMetadataProps, ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { rpcContract } from "../src/rpc-contract";
-import type { publicContract } from "../src/public-contract";
+import type { AgentChoice } from "../src/agent";
 import type { CommentLocation, Discussion, Draft } from "../src/draft";
 import { buildItems, type CommentItem } from "../lib/comments";
 import { useReviewLinks } from "../lib/review-links";
 import type { ReviewItem } from "../lib/review-state";
 import { askToShowComment, askToShowNotPushed } from "../lib/workspace-store";
 import { AgentDock } from "./AgentDock";
+import { AgentPicker } from "./AgentPicker";
 import { DetachConfirm } from "./MainThreadPicker";
 import { SettingsProvider } from "../lib/settings";
 import { mainThreadOf, noteThreadEnvironment, threadReview, useFolderStatus, useThreadLinks, type ThreadLinks } from "../lib/thread-links";
@@ -22,6 +23,7 @@ import { CommentRow } from "./comments/CommentRow";
 import { ReviewTitle } from "./ReviewIdChip";
 import { TOUCH_CONTROL, TOUCH_TARGET } from "./touch";
 import { Button } from "./ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Icon } from "./ui/icon";
 
 const comments = (n: number) => `${n} comment${n === 1 ? "" : "s"}`;
@@ -82,37 +84,103 @@ function OpenReviewButton({ targetKey, main = false, busy, onClick }: { targetKe
     title={switchHint("Go to this review")} busy={busy} goes onClick={onClick} />;
 }
 
+/** What a start opened: the review, and whether the folder joined its PR's. */
+type Opened = { targetKey: string; joined?: true };
+
 /**
  * Review changes: "Review · 2 open ↗" for the review the thread's Review tab shows, which goes straight to it; else
- * "Review changes", which does what bb review with no arguments does in the thread: starts the folder's review, or opens
- * it as it is, a live thread there taking over from an archived main thread. No file count: Changed files has one.
+ * "Review changes", which does what bb review with no arguments does in the thread, once you say which agents: a review
+ * the folder has, or joins, opens as it is; one it would start asks first, with the guide writer and the review agent
+ * (StartThreadReview), and nothing starts until you do. No file count: Changed files has one.
  */
-export function ReviewChangesSegment({ threadId, environment }: ExperimentalThreadContextSegmentProps) {
-  // reviewThreadChanges is in the contract other plugins call it by too.
-  const rpc = useRpc<typeof publicContract>();
+export function ReviewChangesSegment({ threadId, projectId, environment }: ExperimentalThreadContextSegmentProps) {
+  const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const links = useThreadLinks();
   const folder = useFolderStatus(environment?.id ?? null);
   const link = links ? threadReview(links, threadId, environment?.id ?? null, folder?.branch) : null;
   const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
   const show = (targetKey: string) => navigate.toPluginPanel("review", { subPath: targetKey });
+  const opened = ({ targetKey, joined }: Opened) => {
+    // The folder joined its PR's review: its changes not on GitHub yet are that review's Not pushed yet.
+    if (joined) askToShowNotPushed(targetKey);
+    show(targetKey);
+  };
   async function go() {
     if (busy) return;
     setBusy(true);
     try {
-      const started = await rpc.call("reviewThreadChanges", { threadId });
-      if (started.ok && started.targetKey) {
-        // The folder joined its PR's review: its changes not on GitHub yet are that review's Not pushed yet.
-        if (started.joined) askToShowNotPushed(started.targetKey);
-        show(started.targetKey);
-      }
-      else toast.error(started.error ?? "Couldn’t start the review. Try again.");
+      // Asked first: one there is opens, and one to start waits for the agents you pick.
+      const found = await rpc.call("startThreadReview", { threadId, openOnly: true });
+      if (found.ok && found.targetKey) opened({ targetKey: found.targetKey, ...found.joined ? { joined: true } : {} });
+      else if (found.ok && found.unstarted) setPicking(true);
+      else toast.error(found.error ?? "Couldn’t start the review. Try again.");
     } catch {
       toast.error("Couldn’t reach Code Review Workspace to start the review. Try again.");
     } finally { setBusy(false); }
   }
   if (link) return <OpenReviewButton targetKey={link.targetKey} main={link.main === threadId} busy={false} onClick={() => show(link.targetKey)} />;
-  return <SegmentButton label={busy ? "Starting review…" : "Review changes"} title="Review this folder’s changes" busy={busy} onClick={() => void go()} />;
+  return <>
+    <SegmentButton label="Review changes" title="Review this folder’s changes" busy={busy} onClick={() => void go()} />
+    <StartThreadReview threadId={threadId} projectId={projectId} open={picking} onOpenChange={setPicking} onStarted={opened} />
+  </>;
+}
+
+/**
+ * Review changes' start, in a dialog (a drawer on a phone): the guide writer that builds the guide and the review agent
+ * that reviews it once built, as a tracked PR's page picks them, starting at Settings', else the defaults of the thread's
+ * project, where the review runs. Each pick goes to this review alone; Settings stay as they are. Nothing starts until
+ * Start review; Cancel starts nothing.
+ */
+function StartThreadReview({ threadId, projectId, open, onOpenChange, onStarted }: { threadId: string; projectId: string; open: boolean; onOpenChange: (open: boolean) => void; onStarted: (opened: Opened) => void }) {
+  const rpc = useRpc<typeof rpcContract>();
+  /** The guide writer picked for this build; null builds on Settings'. */
+  const [writer, setWriter] = useState<AgentChoice | null>(null);
+  /** The review agent picked for this review; null keeps Settings'. */
+  const [reviewer, setReviewer] = useState<AgentChoice | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { if (open) setError(null); }, [open]);
+  async function start() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const started = await rpc.call("startThreadReview", { threadId, ...writer ? { agent: writer } : {}, ...reviewer ? { reviewAgent: reviewer } : {} });
+      if (!started.ok || !started.targetKey) { setError(started.error ?? "Couldn’t start the review. Try again."); return; }
+      onOpenChange(false);
+      onStarted({ targetKey: started.targetKey, ...started.joined ? { joined: true } : {} });
+    } catch {
+      setError("Couldn’t reach Code Review Workspace to start the review. Try again.");
+    } finally { setBusy(false); }
+  }
+  return <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
+    {/* Wide enough for each picker's label, machine and model on one row. */}
+    <DialogContent className="sm:max-w-xl">
+      <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); void start(); }}>
+        <DialogHeader>
+          <DialogTitle>Review this folder’s changes</DialogTitle>
+          <DialogDescription>Building its guide takes a few minutes. Nothing reaches GitHub.</DialogDescription>
+        </DialogHeader>
+        {/* Settings' agents, read for the pickers once it's open, not on every thread page; a pick goes to this review alone. */}
+        {open && <SettingsProvider>
+          <div className="-mx-2.5 flex flex-col">
+            <AgentPicker role="guide" projectId={projectId} disabled={busy} onChange={setWriter} />
+            <AgentPicker role="review" projectId={projectId} disabled={busy} onChange={setReviewer} />
+          </div>
+        </SettingsProvider>}
+        {error && <p role="alert" className="text-sm text-destructive-text">{error}</p>}
+        <DialogFooter className="gap-2 sm:space-x-0">
+          <Button type="button" variant="outline" className={TOUCH_CONTROL} onClick={() => { if (!busy) onOpenChange(false); }}>Cancel</Button>
+          <Button type="submit" className={cn("aria-disabled:opacity-50", TOUCH_CONTROL)} aria-disabled={busy || undefined}>
+            {busy && <Icon name="Loading" className="animate-spin motion-reduce:animate-none" aria-hidden />}
+            {busy ? "Starting…" : "Start review"}
+          </Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>;
 }
 
 /** The Review tab shows beside a thread linked to a review: its main thread, a fixer it sent to, or a thread in its folder. */
