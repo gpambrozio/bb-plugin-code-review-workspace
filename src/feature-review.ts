@@ -129,13 +129,19 @@ async function sharedMain(bb: BbPluginApi, main: Thread, above: readonly Thread[
  * detached HEAD (`detached`), as a jj checkout always is, `env.branchName` is the branch at its HEAD (in colocated jj,
  * the bookmark at `@-`), else "@detached", the folder itself: what its review is keyed by.
  */
-interface Folder { env: Environment & { path: string; branchName: string }; machine: string; repo: string | null; detached: boolean; /** Detached, with no branch found at HEAD among only some of the branches BB listed. */ headUnsure?: boolean }
+interface Folder {
+  env: Environment & { path: string; branchName: string }; machine: string; repo: string | null; detached: boolean;
+  /** Detached, with no branch found at HEAD among only some of the branches BB listed. */
+  headUnsure?: boolean;
+  /** Detached, its HEAD's branch not read yet (folderOf with `readHead` false), `env.branchName` "@detached" till then: `prefer`, tried first once it is (withHead). */
+  unreadHead?: { prefer?: string | null };
+}
 
 /**
  * The folder `environmentId`, as its review needs it. `prefer`, on a detached HEAD: the branch its review was keyed by,
- * tried first.
+ * tried first. `readHead` false: a detached HEAD's branch isn't read, so no git is, till withHead reads it.
  */
-async function folderOf(bb: BbPluginApi, environmentId: string, prefer?: string | null): Promise<Folder | { error: string }> {
+async function folderOf(bb: BbPluginApi, environmentId: string, prefer?: string | null, readHead = true): Promise<Folder | { error: string }> {
   let env: Environment;
   try {
     env = await bb.sdk.environments.get({ environmentId });
@@ -148,11 +154,29 @@ async function folderOf(bb: BbPluginApi, environmentId: string, prefer?: string 
   const [machine, project, atHead] = await Promise.all([
     machineStatus(bb, env.hostId),
     bb.sdk.projects.get({ projectId: env.projectId }).catch(() => null),
-    detached ? branchAtHead(bb, env, prefer) : null,
+    detached && readHead ? branchAtHead(bb, env, prefer) : null,
   ]);
   const branchName = env.branchName ?? atHead?.branch ?? DETACHED;
-  return { env: { ...env, path: env.path, branchName }, machine: machine?.name ?? "its machine", repo: remoteRepo(project?.gitRemoteUrl), detached, ...atHead?.truncated ? { headUnsure: true } : {} };
+  return {
+    env: { ...env, path: env.path, branchName }, machine: machine?.name ?? "its machine", repo: remoteRepo(project?.gitRemoteUrl), detached,
+    ...atHead?.truncated ? { headUnsure: true } : {}, ...detached && !readHead ? { unreadHead: { prefer } } : {},
+  };
 }
+
+/** `folder` with its detached HEAD's branch read, as folderOf reads it, where it wasn't yet. */
+async function withHead(bb: BbPluginApi, folder: Folder): Promise<Folder> {
+  if (!folder.unreadHead) return folder;
+  const { unreadHead, ...read } = folder;
+  const atHead = await branchAtHead(bb, folder.env, unreadHead.prefer);
+  return { ...read, env: { ...folder.env, branchName: atHead.branch ?? DETACHED }, ...atHead.truncated ? { headUnsure: true } : {} };
+}
+
+/**
+ * Whether a review there is could be `folder`'s, read from the store alone, as for a detached folder whose HEAD isn't
+ * read yet: one of its own, archived or not, or an open PR's of its repo it could join (prReviewToJoin).
+ */
+const mayBeReviewed = (reviews: readonly ReviewMeta[], { env, repo }: Folder) => reviews.some((review) => review.feature?.environmentId === env.id
+  || !!repo && joinable(review) && review.repo?.toLowerCase() === repo.toLowerCase());
 
 /** What the review says when a folder has nothing to show. */
 function nothingToReview(read: Extract<FeatureDiff, { outcome: "available" }>): string {
@@ -231,8 +255,23 @@ async function prReviewToJoin(deps: Deps, folder: Folder): Promise<ReviewMeta | 
   return head && await folderHas(bb, env.id, head) ? review : null;
 }
 
-/** How a folder's review opens or starts: its name, context and chosen base, and the agents picked for one it starts. */
-interface FolderOpenOptions { name?: string; context?: string; chosenBase?: string; agent?: AgentChoice; reviewAgent?: AgentChoice }
+/**
+ * How a folder's review opens or starts: its name, context and chosen base, and the agents picked for one it starts.
+ * `asked`: the agents were asked for, as Review changes asks, so one left as Settings' is checked too (agentsUnavailable).
+ */
+interface FolderOpenOptions { name?: string; context?: string; chosenBase?: string; agent?: AgentChoice; reviewAgent?: AgentChoice; asked?: boolean }
+
+/**
+ * Why a review can't start on its agents' machines, or null: the guide writer picked, else Settings'; the review agent
+ * picked, else, where the agents were `asked` for, Settings', as a first guide's rebuild checks it (src/rereview.ts
+ * buildUnavailable). Not asked, as by bb review, Settings' review agent isn't checked: it starts once the guide is done.
+ */
+async function agentsUnavailable({ bb, store }: Pick<Deps, "bb" | "store">, { agent, reviewAgent, asked }: Pick<FolderOpenOptions, "agent" | "reviewAgent" | "asked">): Promise<string | null> {
+  const writer = agent ? await machineUnavailable(bb, agent, "guide writer", "here") : await guideWriterUnavailable(bb, store);
+  if (writer) return writer;
+  if (reviewAgent) return machineUnavailable(bb, reviewAgent, "review agent", "here");
+  return asked ? machineUnavailable(bb, (await store.getPreferences()).preferences.assistantAgent, "review agent", "in Review settings") : null;
+}
 type FolderOpening = { opened: Opened; run?: () => Promise<void> };
 
 /**
@@ -283,9 +322,8 @@ async function openFolderReview(deps: Deps, folder: Folder, main: Thread | null,
   if (!existing) {
     if (options.openOnly) return { unstarted: true };
     if (!main) return { error: "Couldn’t tell which thread leads the work in this folder: BB didn’t answer for one of this thread’s parents. Try again in a moment." };
-    // The picked agents' machines, else Settings' guide writer's, before the folder is read.
-    const unavailable = (options.agent ? await machineUnavailable(bb, options.agent, "guide writer", "here") : await guideWriterUnavailable(bb, store))
-      ?? (options.reviewAgent ? await machineUnavailable(bb, options.reviewAgent, "review agent", "here") : null);
+    // The agents' machines, before the folder is read.
+    const unavailable = await agentsUnavailable(deps, options);
     if (unavailable) return { error: unavailable };
     read = await readFeatureDiff(bb, { environmentId: env.id, machine, repo, branch: env.branchName, chosenBase: options.chosenBase, ...folder.detached ? { detached: true } : {} }, [], deps.gh.runGh);
     if (read.outcome !== "available") return { error: read.message };
@@ -390,8 +428,9 @@ interface Ctx { projectId?: string; threadId?: string; cwd?: string }
 /**
  * The folder `threadId` works in and the thread its review goes to, as `bb review` with no arguments finds them, or why
  * not: neither may be one of the plugin's own threads, as a thread a review agent started would lead to its agent.
+ * `readHead` false: a detached folder's HEAD isn't read yet (folderOf).
  */
-async function callerFolder(deps: Deps, threadId: string): Promise<{ caller: Thread; folder: Folder; main: Thread | null; covers?: Map<string, string | null> } | { exitCode: number; stderr: string }> {
+async function callerFolder(deps: Deps, threadId: string, readHead = true): Promise<{ caller: Thread; folder: Folder; main: Thread | null; covers?: Map<string, string | null> } | { exitCode: number; stderr: string }> {
   const { bb } = deps;
   let caller: Thread | null;
   try {
@@ -406,7 +445,7 @@ async function callerFolder(deps: Deps, threadId: string): Promise<{ caller: Thr
   if (await pluginThread(deps, caller, false)) return { exitCode: 2, stderr: agents };
   // On a detached HEAD, the branch its review was keyed by is tried first.
   const keyed = (await deps.store.listReviews()).map(featureOf).find((review) => review?.feature.detached && review.feature.environmentId === caller!.environmentId && !review.feature.folderGone)?.feature.branch;
-  const folder = await folderOf(bb, caller.environmentId, keyed);
+  const folder = await folderOf(bb, caller.environmentId, keyed, readHead);
   if ("error" in folder) return { exitCode: 1, stderr: folder.error };
   // Unknown, it starts no review, and an existing one keeps its main thread.
   const found = await mainThreadOf(bb, caller).catch(() => null);
@@ -1091,18 +1130,30 @@ export function register(deps: ServeDeps) {
   /**
    * The review of the folder `threadId` works in, as bb review with no arguments finds it, opened as it is, else started
    * on the agents picked (openFolderReview); with `openOnly`, one it would start answers `unstarted` and nothing starts.
+   * `asked`: Review changes asked for the agents, so one left as Settings' is checked too (agentsUnavailable).
    */
-  async function threadChanges(threadId: string, options: { agent?: AgentChoice; reviewAgent?: AgentChoice; openOnly?: boolean } = {}): Promise<{ ok: boolean; error?: string; targetKey?: string; joined?: true } | { unstarted: true }> {
+  async function threadChanges(threadId: string, options: { agent?: AgentChoice; reviewAgent?: AgentChoice; openOnly?: boolean; asked?: boolean } = {}): Promise<{ ok: boolean; error?: string; targetKey?: string; joined?: true } | { unstarted: true }> {
     // A review's agents and guide writers, hidden, may work in the folder's checkout: never a review's main thread,
-    // from their page or their shell (callerFolder).
-    const found = await callerFolder(deps, threadId);
+    // from their page or their shell (callerFolder). Asked, a detached folder's HEAD is read below, only if need be.
+    const found = await callerFolder(deps, threadId, !options.asked);
     if ("stderr" in found) return { ok: false, error: found.stderr };
     // Its page is a thread you see.
     if (found.caller.visibility === "hidden") return { ok: false, error: "This thread is one of Code Review Workspace’s agents, so it can’t start a review of its folder. Run it in a thread working on the change." };
     const { openOnly, ...picks } = options;
+    let folder = found.folder;
     let started: Awaited<ReturnType<typeof openFolderReview>> | { unstarted: true };
     try {
-      started = openOnly ? await openFolderReview(deps, found.folder, found.main, { openOnly }, found.covers) : await openFolderReview(deps, found.folder, found.main, picks, found.covers);
+      // A detached folder no review there is could be: asked first, nothing starts, and started, its agents' machines are
+      // checked, before its HEAD's branch is read from git. Else that branch says which review is the folder's.
+      if (folder.unreadHead) {
+        if (!mayBeReviewed(await store.listReviews(), folder)) {
+          if (openOnly) return { unstarted: true };
+          const unavailable = await agentsUnavailable(deps, picks);
+          if (unavailable) return { ok: false, error: unavailable };
+        }
+        folder = await withHead(bb, folder);
+      }
+      started = openOnly ? await openFolderReview(deps, folder, found.main, { openOnly }, found.covers) : await openFolderReview(deps, folder, found.main, picks, found.covers);
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
@@ -1246,7 +1297,7 @@ export function register(deps: ServeDeps) {
     // Review changes above a thread's message box: asked first with openOnly, it opens a review there is; a review it would
     // start waits for the agents you pick, sent with the second call, as reviewThreadChanges does with none.
     async startThreadReview({ threadId, agent, reviewAgent, openOnly }) {
-      const started = await threadChanges(threadId, { ...agent ? { agent } : {}, ...reviewAgent ? { reviewAgent } : {}, ...openOnly ? { openOnly } : {} });
+      const started = await threadChanges(threadId, { ...agent ? { agent } : {}, ...reviewAgent ? { reviewAgent } : {}, ...openOnly ? { openOnly } : {}, asked: true });
       return "unstarted" in started ? { ok: true, unstarted: true as const } : started;
     },
   } satisfies Partial<RpcHandlers>;
