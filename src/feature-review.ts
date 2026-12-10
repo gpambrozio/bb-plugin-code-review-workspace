@@ -173,10 +173,16 @@ async function withHead(bb: BbPluginApi, folder: Folder): Promise<Folder> {
 
 /**
  * Whether a review there is could be `folder`'s, read from the store alone, as for a detached folder whose HEAD isn't
- * read yet: one of its own, archived or not, or an open PR's of its repo it could join (prReviewToJoin).
+ * read yet: one of its own openFolderReview would open, archived or not, whatever its branch, else the review one merged
+ * into goes on in; or an open PR's of its repo it could join (prReviewToJoin). Never one whose PR ended alone, nor one
+ * merged into a review that ended, as movedOn has it: a folder with only those starts a new review.
  */
-const mayBeReviewed = (reviews: readonly ReviewMeta[], { env, repo }: Folder) => reviews.some((review) => review.feature?.environmentId === env.id
-  || !!repo && joinable(review) && review.repo?.toLowerCase() === repo.toLowerCase());
+const mayBeReviewed = (reviews: readonly ReviewMeta[], { env, repo }: Folder) => reviews.some((review) => {
+  if (repo && joinable(review) && review.repo?.toLowerCase() === repo.toLowerCase()) return true;
+  if (review.feature?.environmentId !== env.id) return false;
+  const into = review.mergedInto ? mergedSurvivor(review, reviews) : review;
+  return !into.mergedInto && !prEnded(into);
+});
 
 /** What the review says when a folder has nothing to show. */
 function nothingToReview(read: Extract<FeatureDiff, { outcome: "available" }>): string {

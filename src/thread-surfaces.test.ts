@@ -166,6 +166,34 @@ test("Review changes on a detached folder (as jj's) reads no git to ask first, n
   expect(await s.call("startThreadReview", { threadId: "main", openOnly: true })).toEqual({ ok: true, targetKey: started.targetKey });
 });
 
+test("Review changes on a detached folder whose only reviews ended, its PR merged or merged into one that did, reads no git to ask first, nor to refuse a pick", async () => {
+  const s = await setup({ branchName: null });
+  s.harness.sdk.stub("hosts.get", laptopOffline);
+  const store = testStore(s.bb);
+  const feature = { environmentId: "env1", hostId: "host_max", machine: "MaxBook", path: "/Users/me/src/api", branch: "feat/old", baseRef: "main", repo: "acme/api", detached: true };
+  // The folder's review of its last branch, become PR #9's, merged; another of the folder's, merged into a review whose PR merged.
+  await store.saveReview({ targetKey: "pr-9", kind: "pr", repo: "acme/api", number: 9, status: "ready", createdAt: 1 });
+  await store.setLifecycle("pr-9", { ownPr: true, prState: "MERGED", feature, mainThread: { threadId: "main", environmentId: "env1", origin: "adopted", since: 1 } });
+  await store.saveReview({ targetKey: "pr-8", kind: "pr", repo: "acme/api", number: 8, status: "ready", createdAt: 2 });
+  await store.setLifecycle("pr-8", { prState: "MERGED" });
+  await store.saveReview({ targetKey: "br-older", kind: "ref", gitRef: "feat/older", status: "ready", createdAt: 3 });
+  await store.setLifecycle("br-older", { feature: { ...feature, branch: "feat/older" } });
+  await store.exclusive((tx) => tx.mergeReview("br-older", "pr-8"));
+  const before = await store.listReviews();
+  expect(await s.call("startThreadReview", { threadId: "main", openOnly: true })).toEqual({ ok: true, unstarted: true });
+  const agent = { providerId: "codex", model: "gpt-6", reasoningLevel: "low" };
+  expect(await s.call("startThreadReview", { threadId: "main", agent: { ...agent, hostId: "host_laptop" } })).toEqual({ ok: false, error: "Laptop is offline. Wake it, or choose another machine for the guide writer here." });
+  expect(await s.call("startThreadReview", { threadId: "main", reviewAgent: { ...agent, hostId: "host_gone" } })).toEqual({ ok: false, error: "The machine chosen for the review agent was removed. Choose another here." });
+  expect(s.calls).toEqual([]);
+  expect(await store.listReviews()).toEqual(before);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(s.spawns).toHaveLength(0);
+  // The review one was merged into, its PR open again: the folder's HEAD is read to tell whether it's the folder's.
+  await store.setLifecycle("pr-8", { prState: "OPEN" });
+  expect(await s.call("startThreadReview", { threadId: "main", openOnly: true })).toEqual({ ok: true, unstarted: true });
+  expect(s.calls.length).toBeGreaterThan(0);
+});
+
 test("the index lists each review by its main thread, the threads before it, its Sends', and its folder, never the archived, with the plugin's own agents; it reads no git", async () => {
   const s = await setup();
   const store = testStore(s.bb);
