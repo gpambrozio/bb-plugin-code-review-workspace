@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`bb review move`:** move a review into one of BB's thread-list sections, by id or name, or into Threads, from a thread, as Move to section › does; `--clear` puts it back where it goes by itself. Either one unpins a pinned review; a review in Archive is refused; `--json` gives `{ok, review, id, sectionId, alreadyThere}`. Sections show only while BB's list isn't organized by project or machine.
+- **`bb review list`** ends a moved review's line with `· in <section>`, and its `--json` adds `sectionId`.
+
 Choose the review agent as you start a review, and the guide writer as you build a guide. Still **BB 0.48+** (plugin SDK **0.6.79+**) with Node 24+. It adds no migration: the review agent you pick is kept with the review's other lifecycle fields, so rolling back to 1.14.0 keeps everything, and 1.14.0 starts that review's next conversation on the **Review agent** setting.
 
 - A PR link pasted into **All reviews** shows **Review agent** under **Review**: BB's own provider and model picker, starting at the **Review agent** setting, else the agent, model, and effort BB remembers for your personal project, as the review would get. Where BB has more than one machine, it has a machine choice too, and the picker lists that machine's providers.
